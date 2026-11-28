@@ -296,3 +296,28 @@ table.bd tbody tr:active td { background: var(--surface-2); }
 .install p { margin: 4px 0 10px; color: var(--ink-2); }
 .install-x { position: absolute; top: 10px; right: 10px; }
 .sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
+
+/* portfolios */
+.portbar { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 12px; scrollbar-width: none; }
+.portbar::-webkit-scrollbar { display: none; }
+.chip { flex: none; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.chip.on { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
+.chip.add { color: var(--accent); border-style: dashed; }
+.port-row { display: flex; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.port-row:first-child { border-top: 0; }
+.port-row > div { flex: 1; min-width: 0; }
+.port-row .sub { display: block; font-size: 12px; color: var(--ink-2); }
+#portList { margin-bottom: 8px; }
+.form label.check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--ink); }
+.form label.check input { width: auto; margin: 3px 0 0; }
+.share-form { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+#shareLink { font-size: 13px; }
+/* shared (read-only) view */
+.viewer-bar { display: none; }
+body.viewing .viewer-bar { display: block; border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+body.viewing .viewer-bar b { display: block; font-size: 16px; margin-bottom: 2px; }
+body.viewing .fab, body.viewing #lockBtn, body.viewing .tabbar [data-view=settings], body.viewing #installCard, body.viewing #proxyBanner, body.viewing #demoBtn, body.viewing .manual-cta { display: none !important; }
+body.viewing .item { cursor: default; }
+@media (min-width: 900px) { #view-overview.active { grid-template-columns: 1.6fr 1fr; } }
+body.hide-amt .hero-row > div:nth-child(3), body.hide-amt table.bd th:nth-child(2), body.hide-amt table.bd td:nth-child(2) { display: none; }
+body.hide-amt .hero-value { font-size: 22px; color: var(--ink-2); }

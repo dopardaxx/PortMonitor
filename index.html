@@ -51,6 +51,11 @@
 </div>
 
 <main id="main">
+  <div id="viewerBar" class="card viewer-bar">
+    <b>👀 <span id="viewerName"></span></b>
+    <span class="small muted" id="viewerMeta"></span>
+  </div>
+  <nav id="portBar" class="portbar" aria-label="เลือกพอร์ต"></nav>
   <!-- Overview -->
   <section id="view-overview" class="view active" aria-label="ภาพรวม">
     <div id="installCard" class="card install" hidden>
@@ -66,7 +71,7 @@
       <button type="button" class="btn" id="proxyBannerBtn">ตั้งค่าตอนนี้</button>
     </div>
     <div class="hero card">
-      <div class="label">มูลค่าพอร์ต</div>
+      <div class="label" id="heroLabel">มูลค่าพอร์ต</div>
       <div class="hero-value" id="totalValue">—</div>
       <div class="hero-row">
         <div>
@@ -92,6 +97,7 @@
           <button type="button" role="tab" data-dim="type">ประเภท</button>
           <button type="button" role="tab" data-dim="broker">โบรก</button>
           <button type="button" role="tab" data-dim="bucket">Bucket</button>
+          <button type="button" role="tab" data-dim="port" hidden>พอร์ต</button>
         </div>
       </div>
       <div id="breakdown"></div>
@@ -113,6 +119,7 @@
           <option value="type">ประเภท</option>
           <option value="broker">โบรกเกอร์</option>
           <option value="bucket">Bucket</option>
+          <option value="port">พอร์ต</option>
         </select>
       </label>
       <label class="select">เรียง
@@ -148,6 +155,13 @@
         </select>
       </label>
       <button type="button" class="btn" id="saveSettings">บันทึก</button>
+    </div>
+
+    <div class="card form">
+      <h2>พอร์ตของฉัน</h2>
+      <p class="muted small">แยกได้หลายพอร์ต และแชร์บางพอร์ตให้เพื่อนดูได้ (ดูอย่างเดียว เลือกซ่อนมูลค่าได้)</p>
+      <div id="portList"></div>
+      <button type="button" class="btn ghost" id="addPort2">+ เพิ่มพอร์ต</button>
     </div>
 
     <div class="card form" id="proxyCard">
@@ -290,6 +304,9 @@
     <label id="wClass">หมวด (กำหนดเอง)
       <input id="fClass" list="classList" placeholder="เช่น ตราสารหนี้">
     </label>
+    <label id="wPort">อยู่ในพอร์ต
+      <select id="fPort"></select>
+    </label>
     <div class="grid2">
       <label>โบรกเกอร์ / ที่เก็บ
         <input id="fBroker" list="brokerList" placeholder="เช่น Dime, Bitkub">
@@ -310,6 +327,29 @@
       <button type="submit" class="btn" id="saveBtn">บันทึก</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="shareSheet" class="sheet">
+  <div class="form share-form">
+    <div class="sheet-head">
+      <h2 id="shareTitle">แชร์พอร์ต</h2>
+      <button type="button" class="icon-btn" id="shareClose" aria-label="ปิด">✕</button>
+    </div>
+    <p class="muted small">เพื่อนกดลิงก์แล้วเห็นพอร์ตนี้แบบดูอย่างเดียว ราคาอัปเดตสด ข้อมูลอยู่ในตัวลิงก์ ไม่ได้ฝากไว้ที่ไหน ถ้าเพิ่มหรือลดรายการ ต้องส่งลิงก์ใหม่</p>
+    <label class="check"><input type="checkbox" id="shareHide" checked> ซ่อนมูลค่า: เพื่อนเห็นแค่สัดส่วน % และกำไร/ขาดทุน %</label>
+    <label class="check"><input type="checkbox" id="shareBucket"> แสดง Bucket</label>
+    <p class="muted small">ไม่ส่งชื่อโบรก และไม่ส่งข้อมูลพอร์ตอื่น</p>
+    <button type="button" class="btn" id="shareMake">สร้างลิงก์</button>
+    <div id="shareOut" hidden>
+      <label>ลิงก์
+        <input id="shareLink" readonly>
+      </label>
+      <div class="row">
+        <button type="button" class="btn ghost" id="shareCopy">คัดลอก</button>
+        <button type="button" class="btn" id="shareNative">ส่งต่อ…</button>
+      </div>
+    </div>
+  </div>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>

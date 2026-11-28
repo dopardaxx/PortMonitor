@@ -13,7 +13,10 @@ const DEFAULT_STATE = {
   colors: { assetClass: {}, bucket: {} },
   updated: 0,
 };
-const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value' };
+const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value', port: 'all' };
+const DEFAULT_PORTS = [{ id: 'main', name: 'พอร์ตหลัก' }];
+// set when someone opens a shared link: read-only view, nothing is saved
+let viewer = null;
 
 function loadPlain(key, fallback) {
   try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
@@ -24,11 +27,13 @@ function savePlain(key, val) {
 
 const state = structuredClone(DEFAULT_STATE);
 state.ui = { ...DEFAULT_UI, ...loadPlain(UI_KEY, {}) };
-const persistUI = () => savePlain(UI_KEY, state.ui);
+const persistUI = () => { if (!viewer) savePlain(UI_KEY, state.ui); };
 
 function adoptData(d) {
   d = d || {};
   state.holdings = Array.isArray(d.holdings) ? d.holdings : [];
+  state.portfolios = Array.isArray(d.portfolios) && d.portfolios.length ? d.portfolios : structuredClone(DEFAULT_PORTS);
+  fixPorts();
   const gh = { ...DEFAULT_STATE.settings.gh, ...((d.settings && d.settings.gh) || {}) };
   state.settings = { ...DEFAULT_STATE.settings, ...(d.settings || {}), gh };
   state.colors = { ...structuredClone(DEFAULT_STATE.colors), ...(d.colors || {}) };
@@ -39,20 +44,31 @@ function adoptData(d) {
   if (d.quotes && typeof d.quotes === 'object') Object.assign(quotes, d.quotes);
   lastRefresh = d.lastRefresh || 0;
 }
-const vaultData = () => ({ holdings: state.holdings, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
+const vaultData = () => ({ holdings: state.holdings, portfolios: state.portfolios, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
 // what goes to GitHub: never the token or repo settings
 const sharedData = () => ({
-  holdings: state.holdings, colors: state.colors, updated: state.updated,
+  holdings: state.holdings, portfolios: state.portfolios, colors: state.colors, updated: state.updated,
   settings: { base: state.settings.base, refreshSec: state.settings.refreshSec, proxy: state.settings.proxy },
 });
 
+// every holding belongs to an existing portfolio
+function fixPorts() {
+  const ids = new Set(state.portfolios.map(p => p.id));
+  state.holdings.forEach(h => { if (!ids.has(h.portfolioId)) h.portfolioId = state.portfolios[0].id; });
+  if (state.ui.port !== 'all' && !ids.has(state.ui.port)) state.ui.port = 'all';
+}
+const portName = id => (state.portfolios.find(p => p.id === id) || {}).name || '';
+const multiPort = () => state.portfolios.length > 1;
+
 let saveTimer = null;
 function saveLocal() {
+  if (viewer) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => Secure.saveVault(vaultData()).catch(e => toast(e.message)), 250);
 }
 // a real data change: bump timestamp, save encrypted, push to GitHub
 function persist() {
+  if (viewer) return;
   state.updated = Date.now();
   saveLocal();
   schedulePush();
@@ -69,7 +85,7 @@ const ghCfg = () => state.settings.gh;
 const ghOn = () => GitHubSync.valid(ghCfg());
 
 function schedulePush() {
-  if (!ghOn()) return;
+  if (viewer || !ghOn()) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(pushNow, 1500);
 }
@@ -104,6 +120,8 @@ async function pullNow(manual) {
     }
     if ((data.updated || 0) > state.updated) {
       state.holdings = data.holdings || [];
+      if (Array.isArray(data.portfolios) && data.portfolios.length) state.portfolios = data.portfolios;
+      fixPorts();
       state.colors = { ...state.colors, ...(data.colors || {}) };
       Object.assign(state.settings, data.settings || {});
       state.updated = data.updated;
@@ -378,8 +396,9 @@ function fxRate(cur) {
   return q ? q.price : null;
 }
 
+const visibleHoldings = () => state.ui.port === 'all' ? state.holdings : state.holdings.filter(h => h.portfolioId === state.ui.port);
 function computeRows() {
-  return state.holdings.map(h => {
+  return visibleHoldings().map(h => {
     const q = h.symbol ? quotes[h.symbol] : null;
     const { cur, factor } = holdingCurrency(h);
     const manual = h.manualPrice != null;
@@ -400,6 +419,7 @@ function computeRows() {
       assetClass: (typeOf(h) && typeOf(h).cls) || h.assetClass || 'ไม่ระบุ',
       type: typeOf(h) ? typeOf(h).label : (h.assetClass || 'ไม่ระบุ'),
       bucket: h.bucket || 'ไม่ระบุ',
+      port: portName(h.portfolioId) || 'พอร์ต',
       broker: h.broker || 'ถือเอง / ไม่ระบุ',
     };
   });
@@ -442,6 +462,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const SYM = { THB: '฿', USD: '$', EUR: '€', JPY: '¥', GBP: '£', CNY: '¥', SGD: 'S$', HKD: 'HK$' };
 
 function money(v, cur = state.settings.base, opts = {}) {
+  if (viewer && viewer.hide && !opts.price) return '';
   if (v == null || !isFinite(v)) return '—';
   const abs = Math.abs(v);
   const digits = opts.digits ?? (abs >= 10000 ? 0 : 2);
@@ -463,8 +484,15 @@ const cls = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 const arrow = v => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');
 
 // ---------- rendering ----------
-const DIM_LABEL = { assetClass: 'หมวด', type: 'ประเภท', bucket: 'Bucket', broker: 'โบรก' };
+const DIM_LABEL = { assetClass: 'หมวด', type: 'ประเภท', bucket: 'Bucket', broker: 'โบรก', port: 'พอร์ต' };
 function render() {
+  renderPortBar();
+  const showPortDim = multiPort() && state.ui.port === 'all' && !viewer;
+  document.querySelector('#breakdownSeg [data-dim=port]').hidden = !showPortDim;
+  document.querySelector('#groupBy option[value=port]').hidden = !showPortDim;
+  if (!showPortDim && state.ui.dim === 'port') state.ui.dim = 'assetClass';
+  if (!showPortDim && state.ui.groupBy === 'port') { state.ui.groupBy = 'none'; $('#groupBy').value = 'none'; }
+  document.querySelectorAll('#breakdownSeg button').forEach(x => x.classList.toggle('on', x.dataset.dim === state.ui.dim));
   const rows = computeRows();
   renderOverview(rows);
   renderHoldings(rows);
@@ -473,12 +501,17 @@ function render() {
 
 function renderOverview(rows) {
   const t = totals(rows);
-  $('#totalValue').textContent = rows.length ? money(t.value, undefined, { digits: 2 }) : money(0);
+  $('#totalValue').textContent = viewer && viewer.hide ? 'ซ่อนมูลค่า' : rows.length ? money(t.value, undefined, { digits: 2 }) : money(0);
+  $('#heroLabel').textContent = state.ui.port === 'all' ? (multiPort() ? 'มูลค่ารวมทุกพอร์ต' : 'มูลค่าพอร์ต') : 'มูลค่า ' + portName(state.ui.port);
   $('#dayChange').className = 'delta ' + cls(t.day);
   $('#dayChange').innerHTML = `${arrow(t.day)}${money(t.day, undefined, { signed: true })}<span class="pct">${pct(t.dayPct)}</span>`;
   $('#totalPnl').className = 'delta ' + cls(t.pnl);
   $('#totalPnl').innerHTML = `${arrow(t.pnl)}${money(t.pnl, undefined, { signed: true })}<span class="pct">${pct(t.pnlPct)}</span>`;
   $('#totalCost').textContent = money(t.cost);
+  if (viewer && viewer.hide) {
+    $('#dayChange').innerHTML = `${arrow(t.day)}${pct(t.dayPct)}`;
+    $('#totalPnl').innerHTML = `${arrow(t.pnl)}${pct(t.pnlPct)}`;
+  }
 
   const needProxy = !state.settings.proxy && lastFailed.length > 0;
   $('#proxyBanner').hidden = !needProxy;
@@ -510,7 +543,7 @@ function renderOverview(rows) {
   wireBarHover(bd, groups, total);
   bd.querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => {
     const g = groups[+tr.dataset.i];
-    if (g.rows.length === 1) { openSheet(g.rows[0].h.id); return; }
+    if (g.rows.length === 1 && !viewer) { openSheet(g.rows[0].h.id); return; }
     state.ui.groupBy = dim; persistUI(); $('#groupBy').value = dim;
     showView('holdings');
     const head = [...document.querySelectorAll('#holdings .group-head')].find(x => x.dataset.name === g.name);
@@ -520,7 +553,7 @@ function renderOverview(rows) {
   const ranked = rows.filter(r => r.dayPct != null && !r.manual).sort((a, b) => b.dayPct - a.dayPct);
   const pick = ranked.length <= 6 ? ranked : [...ranked.slice(0, 3), ...ranked.slice(-3)];
   $('#movers').innerHTML = pick.length ? pick.map(r => `
-    <div class="mover"><span><b>${esc(r.label)}</b> <span class="muted small">${money(r.price, r.cur)}</span></span>
+    <div class="mover"><span><b>${esc(r.label)}</b> <span class="muted small">${money(r.price, r.cur, { price: true })}</span></span>
     <span class="${cls(r.dayPct)}">${arrow(r.dayPct)}${pct(r.dayPct)}</span></div>`).join('')
     : '<p class="muted small">ยังไม่มีข้อมูลราคา</p>';
 }
@@ -531,7 +564,7 @@ function wireBarHover(root, groups, total) {
   const segs = root.querySelectorAll('.sbar span');
   const show = (i, x, y) => {
     const g = groups[i];
-    tip.textContent = `${g.name} · ${pct(g.value / total, false)} · ${money(g.value)}`;
+    tip.textContent = [g.name, pct(g.value / total, false), money(g.value)].filter(Boolean).join(' · ');
     tip.style.left = Math.min(Math.max(x, 90), innerWidth - 90) + 'px';
     tip.style.top = y + 'px';
     tip.hidden = false;
@@ -562,12 +595,13 @@ function renderHoldings(rows) {
     symbol: (a, b) => a.label.localeCompare(b.label),
   };
   // items still waiting for a price go first, so they get noticed and fixed
+  const hTotal = rows.reduce((a, r) => a + (r.ok ? Math.max(r.value, 0) : 0), 0) || 1;
   const sorted = [...rows].sort((a, b) => (a.ok - b.ok) || (sorters[sortBy] || sorters.value)(a, b));
   const item = r => `
     <button type="button" class="item" data-id="${r.h.id}">
       <div class="sym">${esc(r.label)}<span class="tag">${esc(groupBy === 'type' ? r.broker : r.type)}</span>${r.h.broker && groupBy !== 'broker' && groupBy !== 'type' ? `<span class="tag">${esc(r.h.broker)}</span>` : ''}${r.manual && !(typeOf(r.h) && typeOf(r.h).kind === 'cash') ? '<span class="tag">ราคาเอง</span>' : ''}${!r.ok ? '<span class="tag warn">รอราคา</span>' : ''}</div>
       ${!r.ok && !r.manual ? '<span class="manual-cta" data-manual="1">ดึงราคาไม่ได้ · แตะเพื่อใส่ราคาเอง</span>' : ''}
-      <div class="val">${money(r.value)}</div>
+      <div class="val">${viewer && viewer.hide ? (r.ok ? pct(r.value / hTotal, false) : '—') : money(r.value)}</div>
       <div class="nm">${esc(r.name)}</div>
       <div class="pnl ${cls(r.pnl)}">${arrow(r.pnl)}${money(r.pnl, undefined, { signed: true })} (${pct(r.pnlPct)})</div>
       <div class="meta"><span>${metaText(r)}</span>
@@ -580,18 +614,21 @@ function renderHoldings(rows) {
     const groups = groupRows(sorted, groupBy).sort((a, b) => b.value - a.value);
     el.innerHTML = groups.map(g => `
       <div class="group-head" data-name="${esc(g.name)}"><span><span class="sw" style="background:${colorFor(groupBy, g.name)}"></span><b>${esc(g.name)}</b></span>
-        <span>${money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span></div>
+        <span>${viewer && viewer.hide ? pct(g.value / hTotal, false) : money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span></div>
       <div class="list">${g.rows.map(item).join('')}</div>`).join('');
   }
-  el.querySelectorAll('.item').forEach(wireSwipe);
+  if (!viewer) el.querySelectorAll('.item').forEach(wireSwipe);
 }
 
 function metaText(r) {
   const k = typeOf(r.h) ? typeOf(r.h).kind : 'market';
+  if (viewer && viewer.hide && (k === 'cash' || k === 'property')) return '';
   if (k === 'cash') return `${money(r.h.qty, r.cur)}`;
   if (k === 'property') return `ซื้อ ${money(r.h.cost, r.cur)} · ประเมิน ${money(r.price, r.cur)}`;
   const unit = k === 'thgold' ? ' บาท' : '';
-  return `${num(r.h.qty)}${unit} × ${r.price != null ? money(r.price, r.cur) : '—'} · ทุน ${money(r.h.cost, r.cur)}`;
+  const price = r.price != null ? money(r.price, r.cur, { price: true }) : '—';
+  if (viewer && viewer.hide) return `ราคา ${price} · ทุนเฉลี่ย ${money(r.h.cost, r.cur, { price: true })}`;
+  return `${num(r.h.qty)}${unit} × ${price} · ทุน ${money(r.h.cost, r.cur)}`;
 }
 // tap = edit · swipe left = reveal delete (swipe far = delete now) · undo via toast
 let openSwipe = null;
@@ -725,6 +762,9 @@ function openSheet(id, opts = {}) {
   $('#fClass').value = h ? h.assetClass || '' : '';
   $('#fBucket').value = h ? h.bucket || '' : '';
   $('#fBroker').value = h ? h.broker || '' : '';
+  $('#fPort').innerHTML = state.portfolios.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('#fPort').value = h ? h.portfolioId : (state.ui.port !== 'all' ? state.ui.port : state.portfolios[0].id);
+  $('#wPort').hidden = !multiPort();
   $('#fManual').value = h && h.manualPrice != null ? h.manualPrice : '';
   $('#deleteBtn').hidden = !h;
   $('#dupBtn').hidden = !h;
@@ -835,6 +875,7 @@ $('#holdingForm').addEventListener('submit', e => {
     assetClass: t.cls || $('#fClass').value.trim(),
     bucket: $('#fBucket').value.trim(),
     broker: $('#fBroker').value.trim(),
+    portfolioId: $('#fPort').value || state.portfolios[0].id,
     manualPrice: manual,
     currency,
   };
@@ -883,8 +924,9 @@ function toastUndo(msg, snap) {
 // ---------- demo ----------
 function loadDemo() {
   const id = () => Math.random().toString(36).slice(2, 10);
-  const H = (type, o) => ({ id: id(), type, symbol: '', name: '', manualPrice: null, currency: '', bucket: '', broker: '', ...o, assetClass: TYPES[type].cls });
-  state.holdings = [
+  const pid = state.ui.port !== 'all' ? state.ui.port : state.portfolios[0].id;
+  const H = (type, o) => ({ id: id(), type, symbol: '', name: '', manualPrice: null, currency: '', bucket: '', broker: '', portfolioId: pid, ...o, assetClass: TYPES[type].cls });
+  state.holdings = [...state.holdings.filter(h => h.portfolioId !== pid),
     H('th_stock', { symbol: 'PTT.BK', qty: 2000, cost: 33.5, bucket: 'ปันผล', broker: 'บัวหลวง' }),
     H('th_stock', { symbol: 'ADVANC.BK', qty: 300, cost: 245, bucket: 'ปันผล', broker: 'InnovestX' }),
     H('us_stock', { symbol: 'AAPL', qty: 15, cost: 180, bucket: 'ระยะยาว', broker: 'Dime' }),
@@ -998,6 +1040,7 @@ $('#importFile').onchange = async e => {
     if (!Array.isArray(data.holdings)) throw new Error('bad file');
     if (!confirm(`นำเข้า ${data.holdings.length} รายการ (แทนที่ของเดิม)?`)) return;
     state.holdings = data.holdings.map(sanitizeHolding).filter(Boolean);
+    fixPorts();
     if (data.settings) {
       if (data.settings.base) state.settings.base = String(data.settings.base);
       if (data.settings.refreshSec != null) state.settings.refreshSec = Number(data.settings.refreshSec) || 0;
@@ -1015,7 +1058,7 @@ function sanitizeHolding(h) {
   return { id: str(h.id) || Math.random().toString(36).slice(2, 10), symbol: str(h.symbol).toUpperCase(), name: str(h.name),
     qty: n(h.qty), cost: n(h.cost), assetClass: str(h.assetClass), bucket: str(h.bucket),
     manualPrice: n(h.manualPrice), currency: str(h.currency).toUpperCase(),
-    type: TYPES[h.type] ? h.type : '', broker: str(h.broker) };
+    type: TYPES[h.type] ? h.type : '', broker: str(h.broker), portfolioId: str(h.portfolioId) };
 }
 $('#clearBtn').onclick = () => {
   if (!confirm('ลบข้อมูลพอร์ตทั้งหมดในเครื่องนี้? (ไฟล์บน GitHub ไม่ถูกลบ)')) return;
@@ -1085,6 +1128,139 @@ function toast(msg) {
   t.classList.remove('action');
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// ---------- portfolios ----------
+function renderPortBar() {
+  const bar = $('#portBar');
+  if (viewer) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const chips = [];
+  if (multiPort()) chips.push({ id: 'all', name: 'รวมทุกพอร์ต' });
+  chips.push(...state.portfolios);
+  const cur = multiPort() ? state.ui.port : state.portfolios[0].id;
+  bar.innerHTML = chips.map(c => `<button type="button" class="chip${c.id === cur ? ' on' : ''}" data-port="${esc(c.id)}">${esc(c.name)}</button>`).join('')
+    + '<button type="button" class="chip add" id="addPort">+ พอร์ต</button>';
+  bar.querySelectorAll('[data-port]').forEach(b => b.onclick = () => {
+    state.ui.port = multiPort() ? b.dataset.port : 'all';
+    persistUI(); render();
+  });
+  $('#addPort').onclick = addPortfolio;
+}
+function addPortfolio() {
+  const name = (prompt('ชื่อพอร์ตใหม่ (เช่น พอร์ตเกษียณ, พอร์ตลูก)') || '').trim().slice(0, 40);
+  if (!name) return;
+  const id = 'p' + Date.now().toString(36);
+  state.portfolios.push({ id, name });
+  state.ui.port = id;
+  persist(); persistUI(); render(); renderPortSettings();
+  toast('สร้าง "' + name + '" แล้ว · กด + เพื่อเพิ่มรายการ');
+}
+function renderPortSettings() {
+  const el = $('#portList');
+  if (!el) return;
+  el.innerHTML = state.portfolios.map(p => {
+    const n = state.holdings.filter(h => h.portfolioId === p.id).length;
+    return `<div class="port-row" data-id="${esc(p.id)}">
+      <div><b>${esc(p.name)}</b><span class="sub">${n} รายการ</span></div>
+      <button type="button" class="btn small-btn" data-act="share">แชร์</button>
+      <button type="button" class="btn ghost small-btn" data-act="rename">แก้ชื่อ</button>
+      ${state.portfolios.length > 1 ? '<button type="button" class="btn ghost danger small-btn" data-act="del">ลบ</button>' : ''}
+    </div>`;
+  }).join('');
+  el.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+    const id = b.closest('.port-row').dataset.id, p = state.portfolios.find(x => x.id === id);
+    if (b.dataset.act === 'share') openShare(id);
+    if (b.dataset.act === 'rename') {
+      const name = (prompt('ชื่อใหม่', p.name) || '').trim().slice(0, 40);
+      if (name) { p.name = name; persist(); render(); renderPortSettings(); }
+    }
+    if (b.dataset.act === 'del') {
+      const n = state.holdings.filter(h => h.portfolioId === id).length;
+      if (!confirm(`ลบ "${p.name}"${n ? ` และ ${n} รายการในพอร์ตนี้` : ''}?`)) return;
+      state.holdings = state.holdings.filter(h => h.portfolioId !== id);
+      state.portfolios = state.portfolios.filter(x => x.id !== id);
+      fixPorts(); persist(); persistUI(); render(); renderPortSettings();
+      toast('ลบพอร์ตแล้ว');
+    }
+  });
+}
+$('#addPort2').onclick = addPortfolio;
+
+// ---------- share a portfolio (read-only link) ----------
+// The portfolio travels inside the link's #fragment, which browsers never send to any server.
+// "Hide amounts" rescales every quantity so the portfolio looks like it is worth 1,000,000:
+// weights and % gains stay exact, the real money amounts can't be recovered from the link.
+let shareId = null;
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function packShare(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if (!window.CompressionStream) return 'j' + b64url(raw);
+  const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  return 'z' + b64url(z);
+}
+async function unpackShare(s) {
+  const bytes = unb64url(s.slice(1));
+  const raw = s[0] === 'z' ? new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : bytes;
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+function openShare(id) {
+  shareId = id;
+  $('#shareTitle').textContent = 'แชร์ "' + portName(id) + '"';
+  $('#shareLink').value = '';
+  $('#shareOut').hidden = true;
+  $('#shareSheet').showModal();
+}
+$('#shareClose').onclick = () => $('#shareSheet').close();
+$('#shareMake').onclick = async () => {
+  const hide = $('#shareHide').checked, withBucket = $('#shareBucket').checked;
+  const hs = state.holdings.filter(h => h.portfolioId === shareId);
+  if (!hs.length) { toast('พอร์ตนี้ยังไม่มีรายการ'); return; }
+  let k = 1;
+  if (hide) {
+    const prev = state.ui.port; state.ui.port = shareId;
+    const v = computeRows().reduce((a, r) => a + (r.ok ? r.value : (r.cost || 0)), 0);
+    state.ui.port = prev;
+    k = v > 0 ? 1e6 / v : 1;
+  }
+  const r6 = x => x == null ? null : Math.round(x * 1e6) / 1e6;
+  const payload = {
+    v: 1, n: portName(shareId), b: state.settings.base, p: state.settings.proxy || '', h: hide ? 1 : 0, t: Date.now(),
+    i: hs.map(h => [h.type || '', h.symbol || '', h.name || '', r6(h.qty * k), h.cost, h.manualPrice ?? null, h.currency || '', h.assetClass || '', withBucket ? h.bucket || '' : '']),
+  };
+  const url = location.origin + location.pathname + '#s=' + await packShare(payload);
+  $('#shareLink').value = url;
+  $('#shareOut').hidden = false;
+  $('#shareNative').hidden = !navigator.share;
+};
+$('#shareCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('#shareLink').value); toast('คัดลอกลิงก์แล้ว'); }
+  catch { $('#shareLink').select(); toast('กดค้างที่ลิงก์แล้วคัดลอก'); }
+};
+$('#shareNative').onclick = () => navigator.share({ title: 'Port Monitor', text: 'พอร์ต ' + portName(shareId), url: $('#shareLink').value }).catch(() => {});
+
+async function enterViewer(hash) {
+  let d;
+  try { d = await unpackShare(hash); } catch { $('#lock').hidden = false; $('#lockErr').textContent = 'ลิงก์แชร์ไม่ถูกต้อง หรือคัดลอกมาไม่ครบ'; return; }
+  if (d.h) document.body.classList.add('hide-amt');
+  viewer = { hide: !!d.h, name: String(d.n || 'พอร์ตที่แชร์').slice(0, 40), at: d.t };
+  const str = (v, n = 80) => (v == null ? '' : String(v).slice(0, n));
+  const numOr = v => (v == null || v === '' || !isFinite(Number(v)) ? null : Number(v));
+  state.portfolios = [{ id: 'shared', name: viewer.name }];
+  state.holdings = (Array.isArray(d.i) ? d.i : []).map((a, i) => ({
+    id: 's' + i, type: TYPES[a[0]] ? a[0] : '', symbol: str(a[1], 30).toUpperCase(), name: str(a[2]), qty: numOr(a[3]) ?? 0, cost: numOr(a[4]) ?? 0,
+    manualPrice: numOr(a[5]), currency: str(a[6], 5).toUpperCase(), assetClass: str(a[7]), bucket: str(a[8]), broker: '', portfolioId: 'shared',
+  }));
+  state.settings.base = /^[A-Z]{3}$/.test(d.b) ? d.b : 'THB';
+  state.settings.proxy = /^https:\/\/[\w.-]+\.workers\.dev$/i.test(d.p || '') ? d.p : '';
+  state.settings.refreshSec = 3600;
+  state.ui = { ...DEFAULT_UI, port: 'shared' };
+  document.body.classList.add('unlocked', 'viewing');
+  $('#viewerName').textContent = viewer.name;
+  $('#viewerMeta').textContent = 'ดูอย่างเดียว · รายการ ณ ' + new Date(viewer.at || Date.now()).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })
+    + ' · ราคาอัปเดตสด' + (viewer.hide ? ' · ซ่อนมูลค่า (แสดงเป็น %)' : '');
+  render(); schedule(); refresh(false);
 }
 
 // ---------- lock screen & boot ----------
@@ -1162,6 +1338,7 @@ $('#lockReset').onclick = () => {
 function startApp() {
   document.body.classList.add('unlocked');
   fillSettings();
+  renderPortSettings();
   render();
   schedule();
   const missing = state.holdings.some(h => h.manualPrice == null && h.symbol && !quotes[h.symbol]);
@@ -1171,7 +1348,7 @@ function startApp() {
   if (ghOn()) pullNow(false);
 }
 
-showLock();
+if (location.hash.startsWith('#s=')) enterViewer(location.hash.slice(3)); else showLock();
 
 // "install as app" (Android Chrome / Samsung Internet); iPhone uses Share → Add to Home Screen
 let installEvt = null;
