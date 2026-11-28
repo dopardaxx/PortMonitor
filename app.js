@@ -907,6 +907,7 @@ function fillSettings() {
   $('#setRefresh').value = String(state.settings.refreshSec);
   $('#setProxy').value = state.settings.proxy || '';
   $('#setLock').value = String(state.settings.autoLockMin);
+  fillPasskey();
   const gh = ghCfg();
   $('#ghRepo').value = gh.repo || '';
   $('#ghPath').value = gh.path || 'portfolio.enc.json';
@@ -955,9 +956,30 @@ $('#changePass').onclick = async () => {
   await Secure.changePassphrase(a, vaultData());
   $('#newPass').value = $('#newPass2').value = '';
   if (ghOn()) { remoteSha = null; await pullNow(false); await pushNow(); }
-  toast('เปลี่ยนรหัสผ่านแล้ว' + (ghOn() ? ' · อย่าลืมใช้รหัสใหม่บนเครื่องอื่นด้วย' : ''));
+  fillPasskey();
+  toast('เปลี่ยนรหัสผ่านแล้ว' + (ghOn() ? ' · อย่าลืมใช้รหัสใหม่บนเครื่องอื่นด้วย' : '') + ' · เปิดสแกนนิ้วใหม่อีกครั้งนะ');
 };
 $('#lockBtn').onclick = lockNow;
+function fillPasskey() {
+  const on = Passkey.isSet();
+  $('#pkStatus').textContent = !Passkey.supported() ? 'เบราว์เซอร์นี้ไม่รองรับ' : on ? '✅ เปิดอยู่บนเครื่องนี้' : 'ยังไม่ได้เปิด';
+  $('#pkOn').hidden = on || !Passkey.supported();
+  $('#pkOff').hidden = !on;
+}
+$('#pkOn').onclick = async () => {
+  try {
+    await Passkey.enable(Secure.currentPassphrase());
+    fillPasskey();
+    toast('เปิดแล้ว · ครั้งหน้าปลดล็อกด้วยลายนิ้วมือ / ใบหน้าได้เลย');
+  } catch (e) {
+    Passkey.disable(); fillPasskey();
+    if (e && e.name === 'NotAllowedError') return; // user cancelled
+    toast(e && e.message === 'unsupported'
+      ? 'มือถือ/เบราว์เซอร์นี้ยังไม่รองรับ ลองใช้ Chrome (Android) หรือ Safari (iPhone) เวอร์ชันล่าสุด'
+      : 'เปิดไม่สำเร็จ: ' + ((e && e.message) || 'ไม่ทราบสาเหตุ'));
+  }
+};
+$('#pkOff').onclick = () => { Passkey.disable(); fillPasskey(); toast('ปิดแล้ว · ใช้รหัสผ่านปลดล็อก'); };
 $('#saveLock').onclick = () => { state.settings.autoLockMin = Number($('#setLock').value); saveLocal(); toast('บันทึกแล้ว'); };
 $('#exportBtn').onclick = () => {
   if (!confirm('ไฟล์ Export จะไม่ได้เข้ารหัส (ไม่มี Token) เก็บไฟล์ไว้ในที่ปลอดภัยนะ ดำเนินการต่อ?')) return;
@@ -1088,16 +1110,25 @@ function showLock() {
   $('#lockPass').autocomplete = setup ? 'new-password' : 'current-password';
   $('#lockReset').hidden = setup;
   $('#lockSubmit').textContent = setup ? 'เริ่มใช้งาน' : 'ปลดล็อก';
-  setTimeout(() => $('#lockPass').focus(), 50);
+  const pk = !setup && Passkey.isSet();
+  $('#lockPasskey').hidden = !pk;
+  $('#lockOr').hidden = !pk;
+  $('#lockSubmit').classList.toggle('ghost', pk);
+  if (pk) { $('#lockMsg').textContent = 'ใช้ลายนิ้วมือ / ใบหน้า หรือใส่รหัสผ่าน'; setTimeout(() => $('#lockPasskey').click(), 300); }
+  else setTimeout(() => $('#lockPass').focus(), 50);
   if (!Secure.available()) {
     $('#lockMsg').textContent = 'เบราว์เซอร์นี้ไม่รองรับการเข้ารหัส ต้องเปิดผ่าน https:// เท่านั้น';
     $('#lockSubmit').disabled = true;
   }
 }
 
-$('#lockForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const pass = $('#lockPass').value;
+$('#lockForm').addEventListener('submit', e => { e.preventDefault(); doUnlock($('#lockPass').value); });
+$('#lockPasskey').onclick = async () => {
+  $('#lockErr').textContent = '';
+  try { await doUnlock(await Passkey.unlock(), true); }
+  catch (err) { if (err && err.name !== 'NotAllowedError') $('#lockErr').textContent = err.message === 'unsupported' ? 'เครื่องนี้ใช้ passkey ปลดล็อกไม่ได้ ใช้รหัสผ่านแทน' : (err.message || 'ไม่สำเร็จ'); }
+};
+async function doUnlock(pass, viaPasskey) {
   const btn = $('#lockSubmit');
   $('#lockErr').textContent = '';
   try {
@@ -1118,10 +1149,11 @@ $('#lockForm').addEventListener('submit', async e => {
     startApp();
   } catch (err) {
     $('#lockErr').textContent = err.message === 'locked' ? 'ผิดพลาด ลองใหม่' : err.message;
+    if (viaPasskey && err.message === 'รหัสผ่านไม่ถูกต้อง') Passkey.disable(); // stale passkey (passphrase changed elsewhere)
     await new Promise(r => setTimeout(r, 600)); // slow down guessing a little
   }
   btn.disabled = false; btn.textContent = Secure.hasVault() ? 'ปลดล็อก' : 'เริ่มใช้งาน';
-});
+}
 $('#lockReset').onclick = () => {
   if (!confirm('ล้างข้อมูลในเครื่องนี้ แล้วตั้งรหัสผ่านใหม่? ข้อมูลที่ยังไม่ได้ซิงก์กับ GitHub จะหายถาวร')) return;
   Secure.wipe(); location.reload();
@@ -1140,6 +1172,22 @@ function startApp() {
 }
 
 showLock();
+
+// "install as app" (Android Chrome / Samsung Internet); iPhone uses Share → Add to Home Screen
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; showInstall(); });
+window.addEventListener('appinstalled', () => { installEvt = null; showInstall(); });
+function showInstall() {
+  const dismissed = loadPlain('portmonitor.installDismissed', false);
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  $('#installCard').hidden = standalone() || dismissed || !(installEvt || ios);
+  $('#installBtn').hidden = !installEvt;
+  $('#installIos').hidden = !(ios && !installEvt);
+}
+$('#installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; showInstall(); };
+$('#installClose').onclick = () => { savePlain('portmonitor.installDismissed', true); showInstall(); };
+showInstall();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

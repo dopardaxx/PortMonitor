@@ -35,6 +35,8 @@
     <img src="icons/icon.svg" alt="" width="56" height="56">
     <h2 id="lockTitle">ปลดล็อก</h2>
     <p id="lockMsg" class="muted small"></p>
+    <button type="button" class="btn pk" id="lockPasskey" hidden>🔓 ปลดล็อกด้วยลายนิ้วมือ / ใบหน้า</button>
+    <p class="muted small or" id="lockOr" hidden>หรือใช้รหัสผ่าน</p>
     <input type="text" name="username" value="portmonitor" autocomplete="username" hidden>
     <label>รหัสผ่าน
       <input id="lockPass" type="password" required>
@@ -51,6 +53,13 @@
 <main id="main">
   <!-- Overview -->
   <section id="view-overview" class="view active" aria-label="ภาพรวม">
+    <div id="installCard" class="card install" hidden>
+      <button type="button" class="icon-btn install-x" id="installClose" aria-label="ปิด">✕</button>
+      <b>ติดตั้งเป็นแอปบนหน้าจอ</b>
+      <p class="small">เปิดจากไอคอนได้เลย ไม่ต้องหาลิงก์</p>
+      <button type="button" class="btn" id="installBtn" hidden>ติดตั้งแอป</button>
+      <p class="small" id="installIos" hidden>กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) ด้านล่างของ Safari → <b>เพิ่มไปยังหน้าจอโฮม</b></p>
+    </div>
     <div id="proxyBanner" class="card banner" hidden>
       <b>ยังดึงราคาไม่ได้</b>
       <p class="small">ต้องตั้ง "ตัวดึงราคาส่วนตัว" (ฟรี ประมาณ 5 นาที) ทำครั้งเดียว ใช้ได้ทุกเครื่อง</p>
@@ -184,6 +193,11 @@
 
     <div class="card form">
       <h2>ความปลอดภัย</h2>
+      <div class="pk-row">
+        <div><b>ปลดล็อกด้วยลายนิ้วมือ / ใบหน้า</b><span class="sub" id="pkStatus"></span></div>
+        <button type="button" class="btn small-btn" id="pkOn">เปิดใช้</button>
+        <button type="button" class="btn ghost small-btn" id="pkOff" hidden>ปิด</button>
+      </div>
       <label>ล็อกอัตโนมัติเมื่อออกจากแอปเกิน
         <select id="setLock">
           <option value="1">1 นาที</option>
