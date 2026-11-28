@@ -37,9 +37,9 @@
     <p id="lockMsg" class="muted small"></p>
     <button type="button" class="btn pk" id="lockPasskey" hidden>🔓 ปลดล็อกด้วยลายนิ้วมือ / ใบหน้า</button>
     <p class="muted small or" id="lockOr" hidden>หรือใช้รหัสผ่าน</p>
-    <input type="text" name="username" value="portmonitor" autocomplete="username" hidden>
+    <input type="text" name="username" id="lockUser" value="Port Monitor" autocomplete="username" readonly tabindex="-1" aria-hidden="true" class="sr-only">
     <label>รหัสผ่าน
-      <input id="lockPass" type="password" required>
+      <input id="lockPass" name="password" type="password" required>
     </label>
     <label id="lockPass2Wrap" hidden>ยืนยันรหัสผ่าน
       <input id="lockPass2" type="password" autocomplete="new-password">
