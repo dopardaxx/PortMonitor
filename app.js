@@ -1025,7 +1025,7 @@ $('#pkOff').onclick = () => { Passkey.disable(); fillPasskey(); toast('ปิด
 $('#saveLock').onclick = () => { state.settings.autoLockMin = Number($('#setLock').value); saveLocal(); toast('บันทึกแล้ว'); };
 $('#exportBtn').onclick = () => {
   if (!confirm('ไฟล์ Export จะไม่ได้เข้ารหัส (ไม่มี Token) เก็บไฟล์ไว้ในที่ปลอดภัยนะ ดำเนินการต่อ?')) return;
-  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), holdings: state.holdings, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), portfolios: state.portfolios, holdings: state.holdings, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `portmonitor-${new Date().toISOString().slice(0, 10)}.json`;
@@ -1040,6 +1040,9 @@ $('#importFile').onchange = async e => {
     if (!Array.isArray(data.holdings)) throw new Error('bad file');
     if (!confirm(`นำเข้า ${data.holdings.length} รายการ (แทนที่ของเดิม)?`)) return;
     state.holdings = data.holdings.map(sanitizeHolding).filter(Boolean);
+    if (Array.isArray(data.portfolios) && data.portfolios.length) {
+      state.portfolios = data.portfolios.filter(p => p && p.id).map(p => ({ id: String(p.id).slice(0, 40), name: String(p.name || 'พอร์ต').slice(0, 40) }));
+    }
     fixPorts();
     if (data.settings) {
       if (data.settings.base) state.settings.base = String(data.settings.base);
