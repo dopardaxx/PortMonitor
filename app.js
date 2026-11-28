@@ -1,0 +1,620 @@
+/* Port Monitor — realtime portfolio tracker (prices from Yahoo Finance).
+   Plain JS, no build step. All portfolio data stays in this browser's localStorage. */
+'use strict';
+
+// ---------- storage ----------
+const STORE_KEY = 'portmonitor.v1';
+const QUOTE_KEY = 'portmonitor.quotes.v1';
+
+const DEFAULT_STATE = {
+  holdings: [],
+  settings: { base: 'THB', refreshSec: 30, proxy: '' },
+  colors: { assetClass: {}, bucket: {} },
+  ui: { dim: 'assetClass', groupBy: 'none', sortBy: 'value' },
+};
+
+function load(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+}
+function save(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* private mode / quota */ }
+}
+
+const loaded = load(STORE_KEY, null) || {};
+const state = {
+  ...structuredClone(DEFAULT_STATE),
+  ...loaded,
+  settings: { ...DEFAULT_STATE.settings, ...(loaded.settings || {}) },
+  colors: { ...structuredClone(DEFAULT_STATE.colors), ...(loaded.colors || {}) },
+  ui: { ...DEFAULT_STATE.ui, ...(loaded.ui || {}) },
+};
+const persist = () => save(STORE_KEY, state);
+
+// quotes cache: { SYMBOL: { price, prev, currency, name, type, exch, time, fetched } }
+const quotes = load(QUOTE_KEY, {});
+const persistQuotes = () => save(QUOTE_KEY, quotes);
+
+// ---------- fetching (Yahoo + CORS proxies) ----------
+const PROXIES = [
+  { id: 'direct', wrap: u => u },
+  { id: 'corsproxy', wrap: u => 'https://corsproxy.io/?url=' + encodeURIComponent(u) },
+  { id: 'allorigins', wrap: u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
+  { id: 'codetabs', wrap: u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) },
+];
+let preferredProxy = null; // id of the last proxy that worked
+
+function proxyChain() {
+  const list = [];
+  const custom = (state.settings.proxy || '').trim().replace(/\/+$/, '');
+  if (custom) list.push({ id: 'custom', wrap: u => custom + '/?url=' + encodeURIComponent(u) });
+  list.push(...PROXIES);
+  if (preferredProxy) {
+    const i = list.findIndex(p => p.id === preferredProxy);
+    if (i > 0) list.unshift(...list.splice(i, 1));
+  }
+  return list;
+}
+
+async function fetchWithTimeout(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally { clearTimeout(t); }
+}
+
+async function yahooJSON(url) {
+  let lastErr;
+  for (const p of proxyChain()) {
+    try {
+      const data = await fetchWithTimeout(p.wrap(url), 9000);
+      preferredProxy = p.id;
+      return data;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('fetch failed');
+}
+
+const YH = 'https://query1.finance.yahoo.com';
+
+async function fetchQuote(symbol) {
+  const url = `${YH}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
+  const data = await yahooJSON(url);
+  const r = data && data.chart && data.chart.result && data.chart.result[0];
+  if (!r || !r.meta) {
+    const msg = data && data.chart && data.chart.error && data.chart.error.description;
+    throw new Error(msg || 'ไม่พบสัญลักษณ์ ' + symbol);
+  }
+  const m = r.meta;
+  const price = m.regularMarketPrice;
+  const prev = m.chartPreviousClose ?? m.previousClose ?? price;
+  if (typeof price !== 'number') throw new Error('ไม่มีราคา ' + symbol);
+  return {
+    price, prev,
+    currency: m.currency || 'USD',
+    name: m.longName || m.shortName || '',
+    type: m.instrumentType || '',
+    exch: m.exchangeName || '',
+    time: (m.regularMarketTime || 0) * 1000,
+    fetched: Date.now(),
+  };
+}
+
+async function searchSymbols(q) {
+  const url = `${YH}/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=7&newsCount=0&listsCount=0`;
+  const data = await yahooJSON(url);
+  return (data.quotes || []).filter(x => x.symbol).map(x => ({
+    symbol: x.symbol,
+    name: x.longname || x.shortname || '',
+    exch: x.exchDisp || x.exchange || '',
+    type: x.quoteType || '',
+  }));
+}
+
+async function pool(items, limit, fn) {
+  const out = [];
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      try { out[idx] = { ok: true, value: await fn(items[idx]) }; }
+      catch (e) { out[idx] = { ok: false, error: e }; }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+// Yahoo quotes some markets in minor units
+const MINOR = { GBp: ['GBP', 0.01], GBX: ['GBP', 0.01], ZAc: ['ZAR', 0.01], ILA: ['ILS', 0.01] };
+function normCurrency(cur) {
+  if (MINOR[cur]) return { cur: MINOR[cur][0], factor: MINOR[cur][1] };
+  return { cur: (cur || 'USD').toUpperCase(), factor: 1 };
+}
+const fxSymbol = (from, to) => `${from}${to}=X`;
+
+// ---------- refresh ----------
+let refreshing = false;
+let lastRefresh = 0;
+let lastError = '';
+
+function holdingCurrency(h) {
+  if (h.currency) return normCurrency(h.currency);
+  const q = h.symbol && quotes[h.symbol];
+  return normCurrency(q ? q.currency : state.settings.base);
+}
+
+async function refresh(manual) {
+  if (refreshing) return;
+  refreshing = true;
+  setStatus('busy');
+  const syms = [...new Set(state.holdings.filter(h => h.symbol && h.manualPrice == null).map(h => h.symbol))];
+  // also need currency for manual-priced holdings with a symbol but no explicit currency
+  state.holdings.forEach(h => { if (h.symbol && h.manualPrice != null && !h.currency && !syms.includes(h.symbol)) syms.push(h.symbol); });
+
+  let failed = [];
+  const res = await pool(syms, 4, fetchQuote);
+  res.forEach((r, i) => { if (r.ok) quotes[syms[i]] = r.value; else failed.push(syms[i]); });
+
+  // FX pairs to the base currency
+  const base = state.settings.base;
+  const curs = [...new Set(state.holdings.map(h => holdingCurrency(h).cur))].filter(c => c !== base);
+  const fxSyms = curs.map(c => fxSymbol(c, base));
+  const fxRes = await pool(fxSyms, 4, fetchQuote);
+  fxRes.forEach((r, i) => { if (r.ok) quotes[fxSyms[i]] = r.value; else failed.push(fxSyms[i]); });
+
+  persistQuotes();
+  refreshing = false;
+  lastRefresh = Date.now();
+  const allFailed = syms.length + fxSyms.length > 0 && failed.length === syms.length + fxSyms.length;
+  lastError = allFailed ? 'ดึงราคาไม่ได้' : (failed.length ? `ดึงไม่ได้ ${failed.length} ตัว` : '');
+  setStatus(allFailed ? 'err' : 'live');
+  if (manual && failed.length) toast(allFailed ? 'ดึงราคาไม่ได้ ลองตั้ง Proxy ในหน้าตั้งค่า' : 'ดึงราคาไม่ได้: ' + failed.join(', '));
+  render();
+}
+
+function setStatus(kind) {
+  const dot = $('#statusDot'), txt = $('#statusText');
+  dot.className = 'dot ' + (kind === 'busy' ? 'busy' : kind === 'err' ? 'err' : 'live');
+  if (kind === 'busy') txt.textContent = 'กำลังอัปเดต…';
+  else if (kind === 'err') txt.textContent = lastError || 'ออฟไลน์';
+  else txt.textContent = (lastError ? lastError + ' · ' : '') + 'อัปเดต ' + new Date(lastRefresh).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+let timer = null;
+function schedule() {
+  clearInterval(timer);
+  const s = Number(state.settings.refreshSec) || 0;
+  if (s > 0) timer = setInterval(() => { if (!document.hidden) refresh(false); }, s * 1000);
+}
+document.addEventListener('visibilitychange', () => {
+  const s = (Number(state.settings.refreshSec) || 60) * 1000;
+  if (!document.hidden && Date.now() - lastRefresh > s) refresh(false);
+});
+
+// ---------- computation ----------
+function fxRate(cur) {
+  const base = state.settings.base;
+  if (cur === base) return 1;
+  const q = quotes[fxSymbol(cur, base)];
+  return q ? q.price : null;
+}
+
+function computeRows() {
+  return state.holdings.map(h => {
+    const q = h.symbol ? quotes[h.symbol] : null;
+    const { cur, factor } = holdingCurrency(h);
+    const manual = h.manualPrice != null;
+    const price = manual ? h.manualPrice : (q ? q.price : null);
+    const prev = manual ? price : (q ? q.prev : null);
+    const rate = fxRate(cur);
+    const ok = price != null && rate != null;
+    const value = ok ? h.qty * price * factor * rate : null;
+    const cost = rate != null ? h.qty * h.cost * factor * rate : null;
+    const pnl = ok && cost != null ? value - cost : null;
+    const pnlPct = pnl != null && cost ? pnl / Math.abs(cost) : null;
+    const day = ok && prev != null ? h.qty * (price - prev) * factor * rate : null;
+    const dayPct = ok && prev ? (price - prev) / prev : null;
+    return {
+      h, q, cur, price, value, cost, pnl, pnlPct, day, dayPct, ok, manual,
+      name: h.name || (q && q.name) || '',
+      label: h.symbol || h.name || 'ไม่มีชื่อ',
+      assetClass: h.assetClass || 'ไม่ระบุ',
+      bucket: h.bucket || 'ไม่ระบุ',
+    };
+  });
+}
+
+function totals(rows) {
+  const ok = rows.filter(r => r.ok);
+  const value = sum(ok, 'value'), cost = sum(ok, 'cost'), day = sum(ok, 'day');
+  const pnl = value - cost;
+  return { value, cost, pnl, pnlPct: cost ? pnl / Math.abs(cost) : 0, day, dayPct: value - day ? day / (value - day) : 0, missing: rows.length - ok.length };
+}
+const sum = (arr, k) => arr.reduce((a, r) => a + (r[k] || 0), 0);
+
+function groupRows(rows, dim) {
+  const map = new Map();
+  rows.forEach(r => {
+    const k = r[dim];
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(r);
+  });
+  return [...map.entries()].map(([name, rs]) => ({ name, rows: rs, ...totals(rs) }));
+}
+
+// categorical colors follow the entity: a category keeps its slot once assigned
+function colorFor(dim, name) {
+  const m = state.colors[dim] || (state.colors[dim] = {});
+  if (m[name] == null) {
+    const used = new Set(Object.values(m));
+    let slot = -1;
+    for (let i = 0; i < 8; i++) if (!used.has(i)) { slot = i; break; }
+    m[name] = slot; // -1 → "other" gray
+    persist();
+  }
+  return m[name] >= 0 ? `var(--s${m[name] + 1})` : 'var(--other)';
+}
+
+// ---------- formatting ----------
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const SYM = { THB: '฿', USD: '$', EUR: '€', JPY: '¥', GBP: '£', CNY: '¥', SGD: 'S$', HKD: 'HK$' };
+
+function money(v, cur = state.settings.base, opts = {}) {
+  if (v == null || !isFinite(v)) return '—';
+  const abs = Math.abs(v);
+  const digits = opts.digits ?? (abs >= 10000 ? 0 : 2);
+  const s = abs.toLocaleString('th-TH', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const sign = v < 0 ? '-' : (opts.signed && v > 0 ? '+' : '');
+  return sign + (SYM[cur] || cur + ' ') + s;
+}
+function num(v) {
+  if (v == null || !isFinite(v)) return '—';
+  const abs = Math.abs(v);
+  const d = abs >= 1000 ? 2 : abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  return v.toLocaleString('th-TH', { maximumFractionDigits: d });
+}
+function pct(v, signed = true) {
+  if (v == null || !isFinite(v)) return '—';
+  return (signed && v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
+}
+const cls = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+const arrow = v => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');
+
+// ---------- rendering ----------
+function render() {
+  const rows = computeRows();
+  renderOverview(rows);
+  renderHoldings(rows);
+  renderDatalists();
+}
+
+function renderOverview(rows) {
+  const t = totals(rows);
+  $('#totalValue').textContent = rows.length ? money(t.value, undefined, { digits: 2 }) : money(0);
+  $('#dayChange').className = 'delta ' + cls(t.day);
+  $('#dayChange').innerHTML = `${arrow(t.day)}${money(t.day, undefined, { signed: true })}<span class="pct">${pct(t.dayPct)}</span>`;
+  $('#totalPnl').className = 'delta ' + cls(t.pnl);
+  $('#totalPnl').innerHTML = `${arrow(t.pnl)}${money(t.pnl, undefined, { signed: true })}<span class="pct">${pct(t.pnlPct)}</span>`;
+  $('#totalCost').textContent = money(t.cost);
+
+  const bd = $('#breakdown');
+  if (!rows.length) {
+    bd.innerHTML = `<div class="empty"><b>ยังไม่มีรายการในพอร์ต</b><p>กดปุ่ม + เพื่อเพิ่มหุ้น กองทุน ทองคำ คริปโต หรือเงินสด</p>
+      <button type="button" class="btn ghost" id="demoBtn">ลองใช้ข้อมูลตัวอย่าง</button></div>`;
+    $('#demoBtn').onclick = loadDemo;
+    $('#movers').innerHTML = '<p class="muted small">—</p>';
+    return;
+  }
+
+  const dim = state.ui.dim;
+  const groups = groupRows(rows, dim).sort((a, b) => b.value - a.value);
+  const total = groups.reduce((a, g) => a + Math.max(g.value, 0), 0) || 1;
+  const bar = groups.filter(g => g.value > 0).map((g, i) =>
+    `<span data-i="${i}" style="flex:${g.value / total};background:${colorFor(dim, g.name)}" aria-label="${esc(g.name)} ${pct(g.value / total, false)}"></span>`).join('');
+  const body = groups.map((g, i) => `
+    <tr data-i="${i}">
+      <td><span class="sw" style="background:${colorFor(dim, g.name)}"></span><span class="cat">${esc(g.name)}</span>
+        <span class="sub" style="margin-left:18px">${pct(g.value / total, false)} · ${g.rows.length} รายการ${g.missing ? ` · รอราคา ${g.missing}` : ''}</span></td>
+      <td>${money(g.value)}</td>
+      <td class="${cls(g.pnl)}">${money(g.pnl, undefined, { signed: true })}<span class="sub ${cls(g.pnl)}">${pct(g.pnlPct)}</span></td>
+    </tr>`).join('');
+  bd.innerHTML = `<div class="sbar" role="img" aria-label="สัดส่วนตาม ${dim === 'bucket' ? 'Bucket' : 'Asset class'}">${bar}</div>
+    <table class="bd"><thead><tr><th>${dim === 'bucket' ? 'Bucket' : 'Asset class'} · สัดส่วน</th><th>มูลค่า</th><th>P&amp;L</th></tr></thead><tbody>${body}</tbody></table>
+    ${t.missing ? `<p class="muted small">* ยังไม่มีราคา ${t.missing} รายการ จึงยังไม่รวมในยอด</p>` : ''}`;
+  wireBarHover(bd, groups, total);
+
+  const ranked = rows.filter(r => r.dayPct != null && !r.manual).sort((a, b) => b.dayPct - a.dayPct);
+  const pick = ranked.length <= 6 ? ranked : [...ranked.slice(0, 3), ...ranked.slice(-3)];
+  $('#movers').innerHTML = pick.length ? pick.map(r => `
+    <div class="mover"><span><b>${esc(r.label)}</b> <span class="muted small">${money(r.price, r.cur)}</span></span>
+    <span class="${cls(r.dayPct)}">${arrow(r.dayPct)}${pct(r.dayPct)}</span></div>`).join('')
+    : '<p class="muted small">ยังไม่มีข้อมูลราคา</p>';
+}
+
+function wireBarHover(root, groups, total) {
+  const tip = $('#tip');
+  const rowsEls = root.querySelectorAll('tbody tr');
+  const segs = root.querySelectorAll('.sbar span');
+  const show = (i, x, y) => {
+    const g = groups[i];
+    tip.textContent = `${g.name} · ${pct(g.value / total, false)} · ${money(g.value)}`;
+    tip.style.left = Math.min(Math.max(x, 90), innerWidth - 90) + 'px';
+    tip.style.top = y + 'px';
+    tip.hidden = false;
+    segs.forEach(s => s.classList.toggle('dim', s.dataset.i !== String(i)));
+    rowsEls.forEach(r => r.classList.toggle('hl', r.dataset.i === String(i)));
+  };
+  const hide = () => { tip.hidden = true; segs.forEach(s => s.classList.remove('dim')); rowsEls.forEach(r => r.classList.remove('hl')); };
+  segs.forEach(s => {
+    s.addEventListener('pointerenter', e => { const b = s.getBoundingClientRect(); show(+s.dataset.i, b.left + b.width / 2, b.top - 4); });
+    s.addEventListener('pointerleave', hide);
+    s.addEventListener('click', e => { e.stopPropagation(); const b = s.getBoundingClientRect(); show(+s.dataset.i, b.left + b.width / 2, b.top - 4); setTimeout(hide, 2200); });
+  });
+  rowsEls.forEach(r => {
+    r.addEventListener('pointerenter', () => { const s = root.querySelector(`.sbar span[data-i="${r.dataset.i}"]`); if (s) { const b = s.getBoundingClientRect(); show(+r.dataset.i, b.left + b.width / 2, b.top - 4); } });
+    r.addEventListener('pointerleave', hide);
+  });
+}
+
+function renderHoldings(rows) {
+  const el = $('#holdings');
+  if (!rows.length) { el.innerHTML = '<div class="card empty"><b>ยังไม่มีรายการ</b><p>กดปุ่ม + มุมขวาล่างเพื่อเพิ่ม</p></div>'; return; }
+  const { sortBy, groupBy } = state.ui;
+  const sorters = {
+    value: (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity),
+    pnl: (a, b) => (b.pnl ?? -Infinity) - (a.pnl ?? -Infinity),
+    pnlPct: (a, b) => (b.pnlPct ?? -Infinity) - (a.pnlPct ?? -Infinity),
+    dayPct: (a, b) => (b.dayPct ?? -Infinity) - (a.dayPct ?? -Infinity),
+    symbol: (a, b) => a.label.localeCompare(b.label),
+  };
+  const sorted = [...rows].sort(sorters[sortBy] || sorters.value);
+  const item = r => `
+    <button type="button" class="item" data-id="${r.h.id}">
+      <div class="sym">${esc(r.label)}<span class="tag">${esc(groupBy === 'assetClass' ? r.bucket : r.assetClass)}</span>${r.manual ? '<span class="tag">ราคาเอง</span>' : ''}${!r.ok ? '<span class="tag warn">รอราคา</span>' : ''}</div>
+      <div class="val">${money(r.value)}</div>
+      <div class="nm">${esc(r.name)}</div>
+      <div class="pnl ${cls(r.pnl)}">${arrow(r.pnl)}${money(r.pnl, undefined, { signed: true })} (${pct(r.pnlPct)})</div>
+      <div class="meta"><span>${num(r.h.qty)} × ${r.price != null ? money(r.price, r.cur) : '—'} · ทุน ${money(r.h.cost, r.cur)}</span>
+        <span class="${cls(r.dayPct)}">${r.manual ? '' : 'วันนี้ ' + pct(r.dayPct)}</span></div>
+    </button>`;
+
+  if (groupBy === 'none') {
+    el.innerHTML = `<div class="list">${sorted.map(item).join('')}</div>`;
+  } else {
+    const groups = groupRows(sorted, groupBy).sort((a, b) => b.value - a.value);
+    el.innerHTML = groups.map(g => `
+      <div class="group-head"><span><span class="sw" style="background:${colorFor(groupBy, g.name)}"></span><b>${esc(g.name)}</b></span>
+        <span>${money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span></div>
+      <div class="list">${g.rows.map(item).join('')}</div>`).join('');
+  }
+  el.querySelectorAll('.item').forEach(b => b.onclick = () => openSheet(b.dataset.id));
+}
+
+const DEFAULT_CLASSES = ['หุ้นไทย', 'หุ้นต่างประเทศ', 'ETF', 'กองทุน', 'ทองคำ', 'คริปโต', 'ตราสารหนี้', 'เงินสด'];
+function renderDatalists() {
+  const classes = new Set([...DEFAULT_CLASSES, ...state.holdings.map(h => h.assetClass).filter(Boolean)]);
+  const buckets = new Set(['ระยะยาว', 'ปันผล', 'เก็งกำไร', 'เงินสำรอง', ...state.holdings.map(h => h.bucket).filter(Boolean)]);
+  $('#classList').innerHTML = [...classes].map(c => `<option value="${esc(c)}">`).join('');
+  $('#bucketList').innerHTML = [...buckets].map(c => `<option value="${esc(c)}">`).join('');
+}
+
+function classFromType(type, symbol) {
+  const t = (type || '').toUpperCase();
+  if (t === 'EQUITY') return /\.BK$/i.test(symbol) ? 'หุ้นไทย' : 'หุ้นต่างประเทศ';
+  if (t === 'ETF') return 'ETF';
+  if (t === 'MUTUALFUND') return 'กองทุน';
+  if (t === 'CRYPTOCURRENCY') return 'คริปโต';
+  if (t === 'FUTURE' || t === 'COMMODITY') return /^(GC|SI|PL|PA|MGC)=F$/i.test(symbol) ? 'ทองคำ' : 'สินค้าโภคภัณฑ์';
+  if (t === 'CURRENCY') return 'เงินสด';
+  if (t === 'INDEX') return 'ดัชนี';
+  return '';
+}
+
+// ---------- add / edit sheet ----------
+let editingId = null;
+const sheet = $('#sheet');
+
+function openSheet(id) {
+  editingId = id || null;
+  const h = id ? state.holdings.find(x => x.id === id) : null;
+  $('#sheetTitle').textContent = h ? 'แก้ไขรายการ' : 'เพิ่มรายการ';
+  $('#fSymbol').value = h ? h.symbol || '' : '';
+  $('#fName').value = h ? h.name || '' : '';
+  $('#fQty').value = h ? h.qty : '';
+  $('#fCost').value = h ? h.cost : '';
+  $('#fClass').value = h ? h.assetClass || '' : '';
+  $('#fBucket').value = h ? h.bucket || '' : '';
+  $('#fManual').value = h && h.manualPrice != null ? h.manualPrice : '';
+  $('#fCurrency').value = h ? h.currency || '' : '';
+  $('#manualBox').open = !!(h && (h.manualPrice != null || h.currency));
+  $('#deleteBtn').hidden = !h;
+  $('#searchResults').innerHTML = '';
+  $('#formPreview').textContent = h && h.symbol && quotes[h.symbol] ? previewText(quotes[h.symbol]) : '';
+  sheet.showModal();
+  if (!h) setTimeout(() => $('#fSymbol').focus(), 50);
+}
+function closeSheet() { sheet.close(); }
+$('#closeSheet').onclick = closeSheet;
+sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
+
+const previewText = q => `ราคาล่าสุด ${num(q.price)} ${q.currency}${q.name ? ' · ' + q.name : ''}`;
+
+let searchTimer = null, searchSeq = 0;
+$('#fSymbol').addEventListener('input', e => {
+  const q = e.target.value.trim();
+  clearTimeout(searchTimer);
+  if (q.length < 2) { $('#searchResults').innerHTML = ''; return; }
+  searchTimer = setTimeout(async () => {
+    const seq = ++searchSeq;
+    try {
+      const list = await searchSymbols(q);
+      if (seq !== searchSeq) return;
+      $('#searchResults').innerHTML = list.map(x =>
+        `<button type="button" data-s="${esc(x.symbol)}" data-t="${esc(x.type)}" data-n="${esc(x.name)}"><b>${esc(x.symbol)}</b><small>${esc(x.name)} · ${esc(x.exch)}</small></button>`).join('');
+      $('#searchResults').querySelectorAll('button').forEach(b => b.onclick = () => pickSymbol(b.dataset.s, b.dataset.t, b.dataset.n));
+    } catch { /* search is optional */ }
+  }, 350);
+});
+$('#fSymbol').addEventListener('blur', () => setTimeout(() => {
+  $('#searchResults').innerHTML = '';
+  const s = $('#fSymbol').value.trim().toUpperCase();
+  if (s) checkSymbol(s);
+}, 200));
+
+function pickSymbol(sym, type, name) {
+  $('#fSymbol').value = sym;
+  $('#searchResults').innerHTML = '';
+  if (!$('#fClass').value) $('#fClass').value = classFromType(type, sym);
+  if (!$('#fName').value && name) $('#fName').placeholder = name;
+  checkSymbol(sym);
+  $('#fQty').focus();
+}
+
+async function checkSymbol(sym) {
+  $('#formPreview').textContent = 'กำลังเช็กราคา…';
+  try {
+    const q = await fetchQuote(sym);
+    quotes[sym] = q;
+    $('#formPreview').textContent = previewText(q);
+    if (!$('#fClass').value) $('#fClass').value = classFromType(q.type, sym);
+  } catch (e) {
+    $('#formPreview').textContent = 'เช็กราคาไม่ได้ (' + e.message + ') · ยังบันทึกได้ หรือใส่ราคาเอง';
+  }
+}
+
+$('#holdingForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const qty = parseFloat($('#fQty').value), cost = parseFloat($('#fCost').value);
+  const symbol = $('#fSymbol').value.trim().toUpperCase();
+  const name = $('#fName').value.trim();
+  const manualRaw = $('#fManual').value.trim();
+  if (!symbol && !name) { toast('ใส่สัญลักษณ์หรือชื่ออย่างน้อยหนึ่งอย่าง'); return; }
+  if (!isFinite(qty) || !isFinite(cost)) { toast('ใส่จำนวนและต้นทุนให้ครบ'); return; }
+  if (!symbol && manualRaw === '') { toast('ไม่มีสัญลักษณ์ ต้องใส่ราคาเอง'); $('#manualBox').open = true; return; }
+  const h = {
+    id: editingId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+    symbol, name, qty, cost,
+    assetClass: $('#fClass').value.trim(),
+    bucket: $('#fBucket').value.trim(),
+    manualPrice: manualRaw === '' ? null : parseFloat(manualRaw),
+    currency: $('#fCurrency').value || (symbol ? '' : state.settings.base),
+  };
+  const i = state.holdings.findIndex(x => x.id === h.id);
+  if (i >= 0) state.holdings[i] = h; else state.holdings.push(h);
+  persist();
+  closeSheet();
+  render();
+  refresh(false);
+});
+
+$('#deleteBtn').onclick = () => {
+  if (!editingId || !confirm('ลบรายการนี้?')) return;
+  state.holdings = state.holdings.filter(h => h.id !== editingId);
+  persist(); closeSheet(); render();
+};
+
+// ---------- demo ----------
+function loadDemo() {
+  const id = () => Math.random().toString(36).slice(2, 10);
+  state.holdings = [
+    { id: id(), symbol: 'PTT.BK', name: '', qty: 2000, cost: 33.5, assetClass: 'หุ้นไทย', bucket: 'ปันผล', manualPrice: null, currency: '' },
+    { id: id(), symbol: 'ADVANC.BK', name: '', qty: 300, cost: 245, assetClass: 'หุ้นไทย', bucket: 'ปันผล', manualPrice: null, currency: '' },
+    { id: id(), symbol: 'AAPL', name: '', qty: 15, cost: 180, assetClass: 'หุ้นต่างประเทศ', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
+    { id: id(), symbol: 'VOO', name: '', qty: 6, cost: 450, assetClass: 'ETF', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
+    { id: id(), symbol: 'GC=F', name: 'ทองคำ', qty: 1, cost: 2400, assetClass: 'ทองคำ', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
+    { id: id(), symbol: 'BTC-USD', name: '', qty: 0.05, cost: 60000, assetClass: 'คริปโต', bucket: 'เก็งกำไร', manualPrice: null, currency: '' },
+    { id: id(), symbol: '', name: 'เงินสด', qty: 50000, cost: 1, assetClass: 'เงินสด', bucket: 'เงินสำรอง', manualPrice: 1, currency: 'THB' },
+  ];
+  persist(); render(); refresh(true);
+  toast('โหลดข้อมูลตัวอย่างแล้ว · แก้หรือลบได้ทุกรายการ');
+}
+
+// ---------- settings ----------
+function fillSettings() {
+  $('#setBase').value = state.settings.base;
+  $('#setRefresh').value = String(state.settings.refreshSec);
+  $('#setProxy').value = state.settings.proxy || '';
+}
+$('#saveSettings').onclick = () => {
+  const baseChanged = $('#setBase').value !== state.settings.base;
+  state.settings.base = $('#setBase').value;
+  state.settings.refreshSec = Number($('#setRefresh').value);
+  state.settings.proxy = $('#setProxy').value.trim();
+  preferredProxy = null;
+  persist(); schedule(); render();
+  toast('บันทึกแล้ว');
+  if (baseChanged || state.settings.proxy) refresh(true);
+};
+$('#exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), holdings: state.holdings, settings: state.settings }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `portmonitor-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('#importFile').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    if (!Array.isArray(data.holdings)) throw new Error('bad file');
+    if (!confirm(`นำเข้า ${data.holdings.length} รายการ (แทนที่ของเดิม)?`)) return;
+    state.holdings = data.holdings;
+    if (data.settings) state.settings = { ...state.settings, ...data.settings };
+    persist(); fillSettings(); schedule(); render(); refresh(true);
+    toast('นำเข้าแล้ว');
+  } catch { toast('ไฟล์ไม่ถูกต้อง'); }
+  e.target.value = '';
+};
+$('#clearBtn').onclick = () => {
+  if (!confirm('ลบข้อมูลพอร์ตทั้งหมดในเครื่องนี้? (แนะนำให้ Export ก่อน)')) return;
+  state.holdings = []; state.colors = { assetClass: {}, bucket: {} };
+  persist(); render();
+};
+
+// ---------- navigation & controls ----------
+document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabbar button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
+  $('#fab').hidden = b.dataset.view === 'settings';
+  scrollTo(0, 0);
+});
+document.querySelectorAll('#breakdownSeg button').forEach(b => {
+  b.classList.toggle('on', b.dataset.dim === state.ui.dim);
+  b.onclick = () => {
+    state.ui.dim = b.dataset.dim; persist();
+    document.querySelectorAll('#breakdownSeg button').forEach(x => x.classList.toggle('on', x === b));
+    render();
+  };
+});
+$('#groupBy').value = state.ui.groupBy;
+$('#sortBy').value = state.ui.sortBy;
+$('#groupBy').onchange = e => { state.ui.groupBy = e.target.value; persist(); render(); };
+$('#sortBy').onchange = e => { state.ui.sortBy = e.target.value; persist(); render(); };
+$('#fab').onclick = () => openSheet();
+$('#refreshBtn').onclick = () => refresh(true);
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// ---------- boot ----------
+fillSettings();
+render();
+schedule();
+if (state.holdings.length) refresh(false); else { lastError = ''; $('#statusText').textContent = 'พร้อม'; }
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

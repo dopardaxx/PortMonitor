@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Port Monitor</title>
+<meta name="description" content="ติดตามพอร์ตลงทุนแบบเรียลไทม์ ด้วยราคาจาก Yahoo Finance">
+<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f9f9f9" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PortMonitor">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Port Monitor</div>
+  <button id="refreshBtn" class="status" type="button" aria-label="รีเฟรชราคา">
+    <span id="statusDot" class="dot"></span><span id="statusText">—</span>
+  </button>
+</header>
+
+<main id="main">
+  <!-- Overview -->
+  <section id="view-overview" class="view active" aria-label="ภาพรวม">
+    <div class="hero card">
+      <div class="label">มูลค่าพอร์ต</div>
+      <div class="hero-value" id="totalValue">—</div>
+      <div class="hero-row">
+        <div>
+          <div class="label">วันนี้</div>
+          <div id="dayChange" class="delta">—</div>
+        </div>
+        <div>
+          <div class="label">กำไร/ขาดทุนรวม</div>
+          <div id="totalPnl" class="delta">—</div>
+        </div>
+        <div>
+          <div class="label">ต้นทุน</div>
+          <div id="totalCost" class="plain">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>สัดส่วนพอร์ต</h2>
+        <div class="seg" role="tablist" id="breakdownSeg">
+          <button type="button" role="tab" data-dim="assetClass" class="on">Asset class</button>
+          <button type="button" role="tab" data-dim="bucket">Bucket</button>
+        </div>
+      </div>
+      <div id="breakdown"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>ตัวเด่นวันนี้</h2></div>
+      <div id="movers"></div>
+    </div>
+  </section>
+
+  <!-- Holdings -->
+  <section id="view-holdings" class="view" aria-label="รายการถือครอง">
+    <div class="toolbar">
+      <label class="select">จัดกลุ่ม
+        <select id="groupBy">
+          <option value="none">ไม่จัดกลุ่ม</option>
+          <option value="assetClass">Asset class</option>
+          <option value="bucket">Bucket</option>
+        </select>
+      </label>
+      <label class="select">เรียง
+        <select id="sortBy">
+          <option value="value">มูลค่า</option>
+          <option value="pnl">P&amp;L (บาท)</option>
+          <option value="pnlPct">P&amp;L %</option>
+          <option value="dayPct">วันนี้ %</option>
+          <option value="symbol">ชื่อ A-Z</option>
+        </select>
+      </label>
+    </div>
+    <div id="holdings"></div>
+  </section>
+
+  <!-- Settings -->
+  <section id="view-settings" class="view" aria-label="ตั้งค่า">
+    <div class="card form">
+      <h2>ตั้งค่า</h2>
+      <label>สกุลเงินหลักของพอร์ต
+        <select id="setBase">
+          <option>THB</option><option>USD</option><option>EUR</option><option>JPY</option>
+          <option>GBP</option><option>SGD</option><option>HKD</option><option>CNY</option>
+        </select>
+      </label>
+      <label>รีเฟรชราคาทุก
+        <select id="setRefresh">
+          <option value="15">15 วินาที</option>
+          <option value="30">30 วินาที</option>
+          <option value="60">1 นาที</option>
+          <option value="300">5 นาที</option>
+          <option value="0">ไม่รีเฟรชอัตโนมัติ</option>
+        </select>
+      </label>
+      <label>Proxy URL (ไม่บังคับ)
+        <input id="setProxy" type="url" inputmode="url" placeholder="https://xxx.workers.dev" autocomplete="off">
+        <small>Yahoo ไม่อนุญาตให้เบราว์เซอร์ดึงราคาตรงๆ แอปจึงดึงผ่าน proxy สาธารณะให้อัตโนมัติ ถ้าดึงราคาไม่ขึ้นบ่อยๆ ให้สร้าง proxy ของตัวเองฟรีบน Cloudflare ตามวิธีใน README แล้วนำ URL มาใส่ช่องนี้</small>
+      </label>
+      <button type="button" class="btn" id="saveSettings">บันทึก</button>
+    </div>
+
+    <div class="card form">
+      <h2>สำรอง / ย้ายข้อมูล</h2>
+      <p class="muted">ข้อมูลพอร์ตเก็บไว้ในเครื่องนี้เท่านั้น ถ้าจะย้ายไปอีกเครื่อง ให้กด Export แล้วนำไฟล์ไป Import ที่เครื่องใหม่</p>
+      <div class="row">
+        <button type="button" class="btn ghost" id="exportBtn">Export</button>
+        <label class="btn ghost file">Import<input type="file" id="importFile" accept="application/json,.json"></label>
+      </div>
+      <button type="button" class="btn danger ghost" id="clearBtn">ลบข้อมูลทั้งหมด</button>
+    </div>
+    <p class="muted center small">ราคาจาก Yahoo Finance บางตลาดอาจดีเลย์ 15–20 นาที · ใช้ประกอบการตัดสินใจเท่านั้น</p>
+  </section>
+</main>
+
+<button id="fab" class="fab" type="button" aria-label="เพิ่มรายการ">+</button>
+
+<nav class="tabbar" aria-label="เมนู">
+  <button type="button" data-view="overview" class="on"><span class="ti">◐</span>ภาพรวม</button>
+  <button type="button" data-view="holdings"><span class="ti">≡</span>รายการ</button>
+  <button type="button" data-view="settings"><span class="ti">⚙</span>ตั้งค่า</button>
+</nav>
+
+<!-- Add / edit sheet -->
+<dialog id="sheet" class="sheet">
+  <form id="holdingForm" method="dialog" class="form" autocomplete="off">
+    <div class="sheet-head">
+      <h2 id="sheetTitle">เพิ่มรายการ</h2>
+      <button type="button" class="icon-btn" id="closeSheet" aria-label="ปิด">✕</button>
+    </div>
+
+    <label>สัญลักษณ์ (Yahoo)
+      <input id="fSymbol" placeholder="เช่น PTT.BK, AAPL, BTC-USD, GC=F" autocapitalize="characters" spellcheck="false">
+      <div id="searchResults" class="search-results"></div>
+      <small>หุ้นไทยลงท้าย .BK · เว้นว่างได้ถ้าเป็นเงินสดหรือกองทุนที่ใส่ราคาเอง</small>
+    </label>
+    <label>ชื่อที่แสดง
+      <input id="fName" placeholder="ไม่ใส่ก็ได้">
+    </label>
+    <div class="grid2">
+      <label>จำนวน
+        <input id="fQty" type="number" step="any" inputmode="decimal" required>
+      </label>
+      <label>ต้นทุนเฉลี่ย / หน่วย
+        <input id="fCost" type="number" step="any" inputmode="decimal" required>
+      </label>
+    </div>
+    <div class="grid2">
+      <label>Asset class
+        <input id="fClass" list="classList" placeholder="เช่น หุ้นไทย">
+      </label>
+      <label>Bucket
+        <input id="fBucket" list="bucketList" placeholder="เช่น ปันผล, เก็งกำไร">
+      </label>
+    </div>
+    <datalist id="classList"></datalist>
+    <datalist id="bucketList"></datalist>
+
+    <details id="manualBox">
+      <summary>ใส่ราคาเอง (กองทุนไทย / เงินสด / สินทรัพย์ที่ไม่มีใน Yahoo)</summary>
+      <div class="grid2">
+        <label>ราคาปัจจุบัน / หน่วย
+          <input id="fManual" type="number" step="any" inputmode="decimal" placeholder="ว่าง = ใช้ราคา Yahoo">
+        </label>
+        <label>สกุลเงิน
+          <select id="fCurrency">
+            <option value="">อัตโนมัติ</option>
+            <option>THB</option><option>USD</option><option>EUR</option><option>JPY</option>
+            <option>GBP</option><option>SGD</option><option>HKD</option><option>CNY</option>
+          </select>
+        </label>
+      </div>
+    </details>
+
+    <div id="formPreview" class="preview muted"></div>
+
+    <div class="row">
+      <button type="button" class="btn danger ghost" id="deleteBtn" hidden>ลบ</button>
+      <button type="submit" class="btn" id="saveBtn">บันทึก</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="tip" class="tip" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
