@@ -3,39 +3,129 @@
 'use strict';
 
 // ---------- storage ----------
-const STORE_KEY = 'portmonitor.v1';
-const QUOTE_KEY = 'portmonitor.quotes.v1';
+// Sensitive data lives in an encrypted vault (secure.js). Only harmless UI prefs are stored in plain text.
+const UI_KEY = 'portmonitor.ui.v1';
 
 const DEFAULT_STATE = {
   holdings: [],
-  settings: { base: 'THB', refreshSec: 30, proxy: '' },
+  settings: { base: 'THB', refreshSec: 30, proxy: '', autoLockMin: 5,
+    gh: { repo: '', token: '', path: 'portfolio.enc.json' } },
   colors: { assetClass: {}, bucket: {} },
-  ui: { dim: 'assetClass', groupBy: 'none', sortBy: 'value' },
+  updated: 0,
 };
+const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value' };
 
-function load(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch { return fallback; }
+function loadPlain(key, fallback) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
 }
-function save(key, val) {
+function savePlain(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* private mode / quota */ }
 }
 
-const loaded = load(STORE_KEY, null) || {};
-const state = {
-  ...structuredClone(DEFAULT_STATE),
-  ...loaded,
-  settings: { ...DEFAULT_STATE.settings, ...(loaded.settings || {}) },
-  colors: { ...structuredClone(DEFAULT_STATE.colors), ...(loaded.colors || {}) },
-  ui: { ...DEFAULT_STATE.ui, ...(loaded.ui || {}) },
-};
-const persist = () => save(STORE_KEY, state);
+const state = structuredClone(DEFAULT_STATE);
+state.ui = { ...DEFAULT_UI, ...loadPlain(UI_KEY, {}) };
+const persistUI = () => savePlain(UI_KEY, state.ui);
 
-// quotes cache: { SYMBOL: { price, prev, currency, name, type, exch, time, fetched } }
-const quotes = load(QUOTE_KEY, {});
-const persistQuotes = () => save(QUOTE_KEY, quotes);
+function adoptData(d) {
+  d = d || {};
+  state.holdings = Array.isArray(d.holdings) ? d.holdings : [];
+  const gh = { ...DEFAULT_STATE.settings.gh, ...((d.settings && d.settings.gh) || {}) };
+  state.settings = { ...DEFAULT_STATE.settings, ...(d.settings || {}), gh };
+  state.colors = { ...structuredClone(DEFAULT_STATE.colors), ...(d.colors || {}) };
+  state.updated = d.updated || 0;
+}
+const vaultData = () => ({ holdings: state.holdings, settings: state.settings, colors: state.colors, updated: state.updated });
+// what goes to GitHub: never the token or repo settings
+const sharedData = () => ({
+  holdings: state.holdings, colors: state.colors, updated: state.updated,
+  settings: { base: state.settings.base, refreshSec: state.settings.refreshSec, proxy: state.settings.proxy },
+});
+
+let saveTimer = null;
+function saveLocal() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => Secure.saveVault(vaultData()).catch(e => toast(e.message)), 250);
+}
+// a real data change: bump timestamp, save encrypted, push to GitHub
+function persist() {
+  state.updated = Date.now();
+  saveLocal();
+  schedulePush();
+}
+
+// quotes are public market data, kept in memory only
+const quotes = {};
+const persistQuotes = () => {};
+
+// ---------- GitHub sync ----------
+let remoteSha = null, pushTimer = null, syncing = false;
+const sync = { status: 'off', at: 0, msg: '' };
+const ghCfg = () => state.settings.gh;
+const ghOn = () => GitHubSync.valid(ghCfg());
+
+function schedulePush() {
+  if (!ghOn()) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(pushNow, 1500);
+}
+async function pushNow() {
+  if (!ghOn()) return;
+  if (syncing) { schedulePush(); return; }
+  syncing = true; setSync('busy');
+  try {
+    const blob = await Secure.sealRemote(sharedData());
+    remoteSha = await GitHubSync.push(ghCfg(), blob, remoteSha);
+    setSync('ok');
+  } catch (e) { setSync('err', e.message); }
+  syncing = false;
+}
+// pull: adopt remote if newer, otherwise push local
+async function pullNow(manual) {
+  if (!ghOn() || syncing) return;
+  syncing = true; setSync('busy');
+  try {
+    const r = await GitHubSync.pull(ghCfg());
+    if (!r) { syncing = false; await pushNow(); if (manual) toast('สร้างไฟล์ข้อมูลบน GitHub แล้ว'); return; }
+    remoteSha = r.sha;
+    let data;
+    try { data = await Secure.openRemote(r.blob); }
+    catch {
+      const other = prompt('ข้อมูลบน GitHub ถูกเข้ารหัสด้วยรหัสผ่านอื่น\nใส่รหัสผ่านที่ใช้บนเครื่องเดิม:');
+      if (!other) throw new Error('ยังไม่ได้ซิงก์: รหัสผ่านไม่ตรงกัน');
+      data = await Secure.openRemote(r.blob, other);
+      if (confirm('ปลดล็อกได้แล้ว ต้องการเปลี่ยนรหัสผ่านของเครื่องนี้ให้ตรงกับเครื่องเดิมไหม?')) {
+        await Secure.changePassphrase(other, vaultData());
+      }
+    }
+    if ((data.updated || 0) > state.updated) {
+      state.holdings = data.holdings || [];
+      state.colors = { ...state.colors, ...(data.colors || {}) };
+      Object.assign(state.settings, data.settings || {});
+      state.updated = data.updated;
+      saveLocal(); fillSettings(); schedule(); render(); refresh(false);
+      if (manual || state.holdings.length) toast('โหลดข้อมูลล่าสุดจาก GitHub แล้ว');
+      setSync('ok');
+    } else if ((data.updated || 0) < state.updated) {
+      syncing = false; await pushNow(); return;
+    } else setSync('ok');
+  } catch (e) { setSync('err', e.message); if (manual) toast(e.message); }
+  syncing = false;
+}
+function setSync(status, msg = '') {
+  sync.status = status; sync.msg = msg;
+  if (status === 'ok') sync.at = Date.now();
+  const el = $('#syncBadge');
+  if (el) {
+    el.hidden = !ghOn();
+    el.className = 'sync ' + status;
+    el.title = status === 'err' ? 'ซิงก์ไม่สำเร็จ: ' + msg : status === 'busy' ? 'กำลังซิงก์' : 'ซิงก์กับ GitHub แล้ว';
+  }
+  const t = $('#syncText');
+  if (t) t.textContent = !ghOn() ? 'ยังไม่ได้เชื่อมต่อ'
+    : status === 'busy' ? 'กำลังซิงก์…'
+    : status === 'err' ? '⚠ ' + msg
+    : sync.at ? 'ซิงก์ล่าสุด ' + new Date(sync.at).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : 'เชื่อมต่อแล้ว';
+}
 
 // ---------- fetching (Yahoo + CORS proxies) ----------
 const PROXIES = [
@@ -256,7 +346,7 @@ function colorFor(dim, name) {
     let slot = -1;
     for (let i = 0; i < 8; i++) if (!used.has(i)) { slot = i; break; }
     m[name] = slot; // -1 → "other" gray
-    persist();
+    saveLocal();
   }
   return m[name] >= 0 ? `var(--s${m[name] + 1})` : 'var(--other)';
 }
@@ -541,19 +631,62 @@ function fillSettings() {
   $('#setBase').value = state.settings.base;
   $('#setRefresh').value = String(state.settings.refreshSec);
   $('#setProxy').value = state.settings.proxy || '';
+  $('#setLock').value = String(state.settings.autoLockMin);
+  const gh = ghCfg();
+  $('#ghRepo').value = gh.repo || '';
+  $('#ghPath').value = gh.path || 'portfolio.enc.json';
+  $('#ghToken').value = '';
+  $('#ghToken').placeholder = gh.token ? '•••••••• (บันทึกแล้ว · ใส่ใหม่เพื่อเปลี่ยน)' : 'github_pat_…';
+  $('#ghDisconnect').hidden = !gh.token;
+  $('#ghSyncNow').hidden = !ghOn();
+  setSync(sync.status, sync.msg);
 }
 $('#saveSettings').onclick = () => {
   const baseChanged = $('#setBase').value !== state.settings.base;
+  const proxy = $('#setProxy').value.trim();
+  if (proxy && !/^https:\/\//i.test(proxy)) { toast('Proxy ต้องขึ้นต้นด้วย https://'); return; }
   state.settings.base = $('#setBase').value;
   state.settings.refreshSec = Number($('#setRefresh').value);
-  state.settings.proxy = $('#setProxy').value.trim();
+  state.settings.proxy = proxy;
+  state.settings.autoLockMin = Number($('#setLock').value);
   preferredProxy = null;
   persist(); schedule(); render();
   toast('บันทึกแล้ว');
-  if (baseChanged || state.settings.proxy) refresh(true);
+  if (baseChanged || proxy) refresh(true);
 };
+$('#ghConnect').onclick = async () => {
+  const repo = $('#ghRepo').value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/$/g, '');
+  const token = $('#ghToken').value.trim() || state.settings.gh.token;
+  const path = $('#ghPath').value.trim() || 'portfolio.enc.json';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { toast('ชื่อ repo ต้องเป็นแบบ ชื่อผู้ใช้/ชื่อrepo'); return; }
+  if (!token) { toast('ใส่ Token ก่อน'); return; }
+  state.settings.gh = { repo, token, path };
+  remoteSha = null;
+  saveLocal(); fillSettings();
+  await pullNow(true);
+  if (sync.status === 'ok') toast('เชื่อมต่อ GitHub แล้ว · ข้อมูลเข้ารหัสก่อนอัปโหลดทุกครั้ง');
+  fillSettings();
+};
+$('#ghSyncNow').onclick = () => pullNow(true).then(fillSettings);
+$('#ghDisconnect').onclick = () => {
+  if (!confirm('ยกเลิกการเชื่อมต่อ GitHub และลบ Token ออกจากเครื่องนี้? (ไฟล์บน GitHub ยังอยู่)')) return;
+  state.settings.gh = { ...DEFAULT_STATE.settings.gh };
+  remoteSha = null; saveLocal(); fillSettings(); setSync('off');
+};
+$('#changePass').onclick = async () => {
+  const a = $('#newPass').value, b = $('#newPass2').value;
+  if (a.length < 8) { toast('รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร'); return; }
+  if (a !== b) { toast('รหัสผ่านทั้งสองช่องไม่ตรงกัน'); return; }
+  await Secure.changePassphrase(a, vaultData());
+  $('#newPass').value = $('#newPass2').value = '';
+  if (ghOn()) { remoteSha = null; await pullNow(false); await pushNow(); }
+  toast('เปลี่ยนรหัสผ่านแล้ว' + (ghOn() ? ' · อย่าลืมใช้รหัสใหม่บนเครื่องอื่นด้วย' : ''));
+};
+$('#lockBtn').onclick = lockNow;
+$('#saveLock').onclick = () => { state.settings.autoLockMin = Number($('#setLock').value); saveLocal(); toast('บันทึกแล้ว'); };
 $('#exportBtn').onclick = () => {
-  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), holdings: state.holdings, settings: state.settings }, null, 2)], { type: 'application/json' });
+  if (!confirm('ไฟล์ Export จะไม่ได้เข้ารหัส (ไม่มี Token) เก็บไฟล์ไว้ในที่ปลอดภัยนะ ดำเนินการต่อ?')) return;
+  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), holdings: state.holdings, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `portmonitor-${new Date().toISOString().slice(0, 10)}.json`;
@@ -567,17 +700,30 @@ $('#importFile').onchange = async e => {
     const data = JSON.parse(await f.text());
     if (!Array.isArray(data.holdings)) throw new Error('bad file');
     if (!confirm(`นำเข้า ${data.holdings.length} รายการ (แทนที่ของเดิม)?`)) return;
-    state.holdings = data.holdings;
-    if (data.settings) state.settings = { ...state.settings, ...data.settings };
+    state.holdings = data.holdings.map(sanitizeHolding).filter(Boolean);
+    if (data.settings) {
+      if (data.settings.base) state.settings.base = String(data.settings.base);
+      if (data.settings.refreshSec != null) state.settings.refreshSec = Number(data.settings.refreshSec) || 0;
+    }
     persist(); fillSettings(); schedule(); render(); refresh(true);
     toast('นำเข้าแล้ว');
   } catch { toast('ไฟล์ไม่ถูกต้อง'); }
   e.target.value = '';
 };
+function sanitizeHolding(h) {
+  if (!h || typeof h !== 'object') return null;
+  const n = v => (v === '' || v == null || !isFinite(Number(v)) ? null : Number(v));
+  const str = v => (v == null ? '' : String(v).slice(0, 80));
+  if (n(h.qty) == null || n(h.cost) == null) return null;
+  return { id: str(h.id) || Math.random().toString(36).slice(2, 10), symbol: str(h.symbol).toUpperCase(), name: str(h.name),
+    qty: n(h.qty), cost: n(h.cost), assetClass: str(h.assetClass), bucket: str(h.bucket),
+    manualPrice: n(h.manualPrice), currency: str(h.currency).toUpperCase() };
+}
 $('#clearBtn').onclick = () => {
-  if (!confirm('ลบข้อมูลพอร์ตทั้งหมดในเครื่องนี้? (แนะนำให้ Export ก่อน)')) return;
-  state.holdings = []; state.colors = { assetClass: {}, bucket: {} };
-  persist(); render();
+  if (!confirm('ลบข้อมูลพอร์ตทั้งหมดในเครื่องนี้? (ไฟล์บน GitHub ไม่ถูกลบ)')) return;
+  Secure.wipe();
+  try { localStorage.removeItem(UI_KEY); } catch { /* ignore */ }
+  location.reload();
 };
 
 // ---------- navigation & controls ----------
@@ -590,15 +736,15 @@ document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => {
 document.querySelectorAll('#breakdownSeg button').forEach(b => {
   b.classList.toggle('on', b.dataset.dim === state.ui.dim);
   b.onclick = () => {
-    state.ui.dim = b.dataset.dim; persist();
+    state.ui.dim = b.dataset.dim; persistUI();
     document.querySelectorAll('#breakdownSeg button').forEach(x => x.classList.toggle('on', x === b));
     render();
   };
 });
 $('#groupBy').value = state.ui.groupBy;
 $('#sortBy').value = state.ui.sortBy;
-$('#groupBy').onchange = e => { state.ui.groupBy = e.target.value; persist(); render(); };
-$('#sortBy').onchange = e => { state.ui.sortBy = e.target.value; persist(); render(); };
+$('#groupBy').onchange = e => { state.ui.groupBy = e.target.value; persistUI(); render(); };
+$('#sortBy').onchange = e => { state.ui.sortBy = e.target.value; persistUI(); render(); };
 $('#fab').onclick = () => openSheet();
 $('#refreshBtn').onclick = () => refresh(true);
 
@@ -609,11 +755,78 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-// ---------- boot ----------
-fillSettings();
-render();
-schedule();
-if (state.holdings.length) refresh(false); else { lastError = ''; $('#statusText').textContent = 'พร้อม'; }
+// ---------- lock screen & boot ----------
+function lockNow() { location.reload(); } // reload wipes the key and data from memory
+
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const m = Number(state.settings.autoLockMin) || 0;
+  if (Secure.isUnlocked() && m > 0 && hiddenAt && Date.now() - hiddenAt > m * 60000) lockNow();
+  else if (Secure.isUnlocked() && ghOn() && Date.now() - hiddenAt > 30000) pullNow(false);
+});
+
+function showLock() {
+  const setup = !Secure.hasVault();
+  const lock = $('#lock');
+  lock.hidden = false;
+  $('#lockTitle').textContent = setup ? 'ตั้งรหัสผ่าน' : 'ปลดล็อก';
+  $('#lockMsg').textContent = setup
+    ? 'ข้อมูลพอร์ตจะถูกเข้ารหัสด้วยรหัสผ่านนี้ ทั้งในเครื่องและบน GitHub ถ้าลืมรหัสผ่าน จะกู้ข้อมูลไม่ได้ ถ้าเคยใช้บนเครื่องอื่น ให้ใช้รหัสผ่านเดิม'
+    : 'ใส่รหัสผ่านเพื่อดูพอร์ต';
+  $('#lockPass2Wrap').hidden = !setup;
+  $('#lockPass').autocomplete = setup ? 'new-password' : 'current-password';
+  $('#lockReset').hidden = setup;
+  $('#lockSubmit').textContent = setup ? 'เริ่มใช้งาน' : 'ปลดล็อก';
+  setTimeout(() => $('#lockPass').focus(), 50);
+  if (!Secure.available()) {
+    $('#lockMsg').textContent = 'เบราว์เซอร์นี้ไม่รองรับการเข้ารหัส ต้องเปิดผ่าน https:// เท่านั้น';
+    $('#lockSubmit').disabled = true;
+  }
+}
+
+$('#lockForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const pass = $('#lockPass').value;
+  const btn = $('#lockSubmit');
+  $('#lockErr').textContent = '';
+  try {
+    btn.disabled = true; btn.textContent = 'กำลังถอดรหัส…';
+    if (!Secure.hasVault()) {
+      if (pass.length < 8) throw new Error('รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร');
+      if (pass !== $('#lockPass2').value) throw new Error('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+      // migrate unencrypted data from the first version, then delete it
+      const legacy = loadPlain('portmonitor.v1', null);
+      adoptData(legacy ? { ...legacy, settings: { ...(legacy.settings || {}) } } : null);
+      await Secure.setup(pass, vaultData());
+      try { localStorage.removeItem('portmonitor.v1'); localStorage.removeItem('portmonitor.quotes.v1'); } catch { /* ignore */ }
+    } else {
+      adoptData(await Secure.unlock(pass));
+    }
+    $('#lockPass').value = $('#lockPass2').value = '';
+    $('#lock').hidden = true;
+    startApp();
+  } catch (err) {
+    $('#lockErr').textContent = err.message === 'locked' ? 'ผิดพลาด ลองใหม่' : err.message;
+    await new Promise(r => setTimeout(r, 600)); // slow down guessing a little
+  }
+  btn.disabled = false; btn.textContent = Secure.hasVault() ? 'ปลดล็อก' : 'เริ่มใช้งาน';
+});
+$('#lockReset').onclick = () => {
+  if (!confirm('ล้างข้อมูลในเครื่องนี้ แล้วตั้งรหัสผ่านใหม่? ข้อมูลที่ยังไม่ได้ซิงก์กับ GitHub จะหายถาวร')) return;
+  Secure.wipe(); location.reload();
+};
+
+function startApp() {
+  document.body.classList.add('unlocked');
+  fillSettings();
+  render();
+  schedule();
+  if (state.holdings.length) refresh(false); else { lastError = ''; $('#statusText').textContent = 'พร้อม'; }
+  if (ghOn()) pullNow(false);
+}
+
+showLock();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

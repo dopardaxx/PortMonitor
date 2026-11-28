@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://corsproxy.io https://api.allorigins.win https://api.codetabs.com https://*.workers.dev; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>Port Monitor</title>
 <meta name="description" content="ติดตามพอร์ตลงทุนแบบเรียลไทม์ ด้วยราคาจาก Yahoo Finance">
 <meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
@@ -19,10 +21,32 @@
 <body>
 <header class="topbar">
   <div class="brand">Port Monitor</div>
-  <button id="refreshBtn" class="status" type="button" aria-label="รีเฟรชราคา">
-    <span id="statusDot" class="dot"></span><span id="statusText">—</span>
-  </button>
+  <div class="top-actions">
+    <span id="syncBadge" class="sync" hidden aria-label="สถานะซิงก์">☁</span>
+    <button id="refreshBtn" class="status" type="button" aria-label="รีเฟรชราคา">
+      <span id="statusDot" class="dot"></span><span id="statusText">—</span>
+    </button>
+    <button id="lockBtn" class="icon-btn" type="button" aria-label="ล็อก" title="ล็อก">🔒</button>
+  </div>
 </header>
+
+<div id="lock" class="lock" hidden>
+  <form id="lockForm" class="lock-card form" autocomplete="on">
+    <img src="icons/icon.svg" alt="" width="56" height="56">
+    <h2 id="lockTitle">ปลดล็อก</h2>
+    <p id="lockMsg" class="muted small"></p>
+    <input type="text" name="username" value="portmonitor" autocomplete="username" hidden>
+    <label>รหัสผ่าน
+      <input id="lockPass" type="password" required>
+    </label>
+    <label id="lockPass2Wrap" hidden>ยืนยันรหัสผ่าน
+      <input id="lockPass2" type="password" autocomplete="new-password">
+    </label>
+    <p id="lockErr" class="err small" role="alert"></p>
+    <button type="submit" class="btn" id="lockSubmit">ปลดล็อก</button>
+    <button type="button" class="link" id="lockReset" hidden>ลืมรหัสผ่าน? ล้างข้อมูลในเครื่องนี้</button>
+  </form>
+</div>
 
 <main id="main">
   <!-- Overview -->
@@ -113,8 +137,53 @@
     </div>
 
     <div class="card form">
+      <h2>ซิงก์กับ GitHub <span class="pill">เข้ารหัส</span></h2>
+      <p class="muted small">ใช้ข้อมูลเดียวกันได้ทั้งมือถือและคอม ข้อมูลจะถูกเข้ารหัสด้วยรหัสผ่านของคุณก่อนอัปโหลด ส่วน Token ไม่ถูกอัปโหลด และส่งไปที่ api.github.com เท่านั้น</p>
+      <p class="small" id="syncText">ยังไม่ได้เชื่อมต่อ</p>
+      <label>Repo สำหรับเก็บข้อมูล (ควรเป็น private)
+        <input id="ghRepo" placeholder="username/portmonitor-data" autocapitalize="off" spellcheck="false">
+      </label>
+      <label>Fine-grained Token
+        <input id="ghToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+        <small>สร้างได้ที่ GitHub → Settings → Developer settings → Fine-grained tokens เลือกเฉพาะ repo ข้อมูล และให้สิทธิ์ Contents: Read and write อย่างเดียว</small>
+      </label>
+      <label>ชื่อไฟล์
+        <input id="ghPath" placeholder="portfolio.enc.json" autocapitalize="off" spellcheck="false">
+      </label>
+      <button type="button" class="btn" id="ghConnect">เชื่อมต่อ &amp; ซิงก์</button>
+      <div class="row">
+        <button type="button" class="btn ghost" id="ghSyncNow" hidden>ซิงก์ตอนนี้</button>
+        <button type="button" class="btn ghost danger" id="ghDisconnect" hidden>ยกเลิกการเชื่อมต่อ</button>
+      </div>
+    </div>
+
+    <div class="card form">
+      <h2>ความปลอดภัย</h2>
+      <label>ล็อกอัตโนมัติเมื่อออกจากแอปเกิน
+        <select id="setLock">
+          <option value="1">1 นาที</option>
+          <option value="5">5 นาที</option>
+          <option value="15">15 นาที</option>
+          <option value="60">1 ชั่วโมง</option>
+          <option value="0">ไม่ล็อกอัตโนมัติ</option>
+        </select>
+      </label>
+      <button type="button" class="btn ghost" id="saveLock">บันทึก</button>
+      <details>
+        <summary>เปลี่ยนรหัสผ่าน</summary>
+        <label>รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)
+          <input id="newPass" type="password" autocomplete="new-password">
+        </label>
+        <label>ยืนยันรหัสผ่านใหม่
+          <input id="newPass2" type="password" autocomplete="new-password">
+        </label>
+        <button type="button" class="btn ghost" id="changePass">เปลี่ยนรหัสผ่าน</button>
+      </details>
+    </div>
+
+    <div class="card form">
       <h2>สำรอง / ย้ายข้อมูล</h2>
-      <p class="muted">ข้อมูลพอร์ตเก็บไว้ในเครื่องนี้เท่านั้น ถ้าจะย้ายไปอีกเครื่อง ให้กด Export แล้วนำไฟล์ไป Import ที่เครื่องใหม่</p>
+      <p class="muted small">ถ้าไม่ได้ใช้ GitHub ก็ย้ายเครื่องด้วยไฟล์ได้ ไฟล์ Export ไม่ได้เข้ารหัส จึงควรเก็บไว้ในที่ปลอดภัย</p>
       <div class="row">
         <button type="button" class="btn ghost" id="exportBtn">Export</button>
         <label class="btn ghost file">Import<input type="file" id="importFile" accept="application/json,.json"></label>
@@ -196,6 +265,7 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <div id="tip" class="tip" hidden></div>
 
+<script src="secure.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
