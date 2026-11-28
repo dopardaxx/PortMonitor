@@ -135,7 +135,6 @@ function setSync(status, msg = '') {
 // ---------- fetching (Yahoo + CORS proxies) ----------
 const PROXIES = [
   { id: 'direct', wrap: u => u },
-  { id: 'corsproxy', wrap: u => 'https://corsproxy.io/?url=' + encodeURIComponent(u) },
   { id: 'allorigins', wrap: u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
   { id: 'codetabs', wrap: u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) },
 ];
@@ -144,7 +143,7 @@ let preferredProxy = null; // id of the last proxy that worked
 function proxyChain() {
   const list = [];
   const custom = (state.settings.proxy || '').trim().replace(/\/+$/, '');
-  if (custom) list.push({ id: 'custom', wrap: u => custom + '/?url=' + encodeURIComponent(u) });
+  if (custom) { list.push({ id: 'custom', wrap: u => custom + '/?url=' + encodeURIComponent(u) }); return list; }
   list.push(...PROXIES);
   if (preferredProxy) {
     const i = list.findIndex(p => p.id === preferredProxy);
@@ -167,7 +166,7 @@ async function yahooJSON(url) {
   let lastErr;
   for (const p of proxyChain()) {
     try {
-      const data = await fetchWithTimeout(p.wrap(url), 9000);
+      const data = await fetchWithTimeout(p.wrap(url), p.id === 'custom' ? 12000 : 7000);
       preferredProxy = p.id;
       return data;
     } catch (e) { lastErr = e; }
@@ -481,6 +480,9 @@ function renderOverview(rows) {
   $('#totalPnl').innerHTML = `${arrow(t.pnl)}${money(t.pnl, undefined, { signed: true })}<span class="pct">${pct(t.pnlPct)}</span>`;
   $('#totalCost').textContent = money(t.cost);
 
+  const needProxy = !state.settings.proxy && lastFailed.length > 0;
+  $('#proxyBanner').hidden = !needProxy;
+
   const bd = $('#breakdown');
   if (!rows.length) {
     bd.innerHTML = `<div class="empty"><b>ยังไม่มีรายการในพอร์ต</b><p>กดปุ่ม + เพื่อเพิ่มหุ้น กองทุน ทองคำ คริปโต หรือเงินสด</p>
@@ -506,6 +508,14 @@ function renderOverview(rows) {
     <table class="bd"><thead><tr><th>${DIM_LABEL[dim]} · สัดส่วน</th><th>มูลค่า</th><th>P&amp;L</th></tr></thead><tbody>${body}</tbody></table>
     ${t.missing ? `<p class="muted small">* ยังไม่มีราคา ${t.missing} รายการ จึงยังไม่รวมในยอด</p>` : ''}`;
   wireBarHover(bd, groups, total);
+  bd.querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => {
+    const g = groups[+tr.dataset.i];
+    if (g.rows.length === 1) { openSheet(g.rows[0].h.id); return; }
+    state.ui.groupBy = dim; persistUI(); $('#groupBy').value = dim;
+    showView('holdings');
+    const head = [...document.querySelectorAll('#holdings .group-head')].find(x => x.dataset.name === g.name);
+    if (head) { head.scrollIntoView({ block: 'start' }); window.scrollBy(0, -70); head.classList.add('flash'); setTimeout(() => head.classList.remove('flash'), 1200); }
+  });
 
   const ranked = rows.filter(r => r.dayPct != null && !r.manual).sort((a, b) => b.dayPct - a.dayPct);
   const pick = ranked.length <= 6 ? ranked : [...ranked.slice(0, 3), ...ranked.slice(-3)];
@@ -567,11 +577,11 @@ function renderHoldings(rows) {
   } else {
     const groups = groupRows(sorted, groupBy).sort((a, b) => b.value - a.value);
     el.innerHTML = groups.map(g => `
-      <div class="group-head"><span><span class="sw" style="background:${colorFor(groupBy, g.name)}"></span><b>${esc(g.name)}</b></span>
+      <div class="group-head" data-name="${esc(g.name)}"><span><span class="sw" style="background:${colorFor(groupBy, g.name)}"></span><b>${esc(g.name)}</b></span>
         <span>${money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span></div>
       <div class="list">${g.rows.map(item).join('')}</div>`).join('');
   }
-  el.querySelectorAll('.item').forEach(b => b.onclick = () => openSheet(b.dataset.id));
+  el.querySelectorAll('.item').forEach(wireSwipe);
 }
 
 function metaText(r) {
@@ -581,6 +591,63 @@ function metaText(r) {
   const unit = k === 'thgold' ? ' บาท' : '';
   return `${num(r.h.qty)}${unit} × ${r.price != null ? money(r.price, r.cur) : '—'} · ทุน ${money(r.h.cost, r.cur)}`;
 }
+// tap = edit · swipe left = reveal delete (swipe far = delete now) · undo via toast
+let openSwipe = null;
+function closeSwipe() { if (openSwipe) { openSwipe.style.transform = ''; openSwipe.parentElement.classList.remove('open'); openSwipe = null; } }
+function deleteHolding(id) {
+  const h = state.holdings.find(x => x.id === id);
+  if (!h) return;
+  const snap = snapshot();
+  state.holdings = state.holdings.filter(x => x.id !== id);
+  openSwipe = null;
+  persist(); render();
+  toastUndo('ลบ ' + (h.name || (h.symbol || '').replace(/\.BK$/, '') || 'รายการ') + ' แล้ว', snap);
+}
+function wireSwipe(item) {
+  const wrap = document.createElement('div');
+  wrap.className = 'swipe';
+  item.replaceWith(wrap);
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'swipe-del'; del.textContent = 'ลบ';
+  del.onclick = () => deleteHolding(item.dataset.id);
+  wrap.append(del, item);
+  let x0 = 0, y0 = 0, dx = 0, mode = null, base = 0;
+  item.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; mode = null;
+    base = openSwipe === item ? -88 : 0;
+    if (openSwipe && openSwipe !== item) closeSwipe();
+  });
+  item.addEventListener('pointermove', e => {
+    if (x0 === 0 && y0 === 0) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!mode) { if (Math.abs(mx) > 8 && Math.abs(mx) > Math.abs(my)) { mode = 'swipe'; item.setPointerCapture(e.pointerId); } else if (Math.abs(my) > 8) mode = 'scroll'; }
+    if (mode !== 'swipe') return;
+    dx = Math.min(0, base + mx);
+    item.style.transition = 'none';
+    item.style.transform = `translateX(${dx}px)`;
+    wrap.classList.toggle('open', dx < -20);
+  });
+  const end = () => {
+    if (mode === 'swipe') {
+      item.style.transition = '';
+      const w = item.offsetWidth;
+      if (dx < -w * 0.55) { item.style.transform = `translateX(${-w}px)`; setTimeout(() => deleteHolding(item.dataset.id), 160); }
+      else if (dx < -50) { item.style.transform = 'translateX(-88px)'; openSwipe = item; wrap.classList.add('open'); }
+      else { item.style.transform = ''; wrap.classList.remove('open'); if (openSwipe === item) openSwipe = null; }
+    }
+    x0 = y0 = 0;
+  };
+  item.addEventListener('pointerup', end);
+  item.addEventListener('pointercancel', () => { mode = mode === 'swipe' ? 'swipe' : null; end(); });
+  item.addEventListener('click', e => {
+    if (mode === 'swipe') { e.preventDefault(); return; }
+    if (openSwipe === item) { closeSwipe(); return; }
+    openSheet(item.dataset.id);
+  });
+}
+document.addEventListener('pointerdown', e => { if (openSwipe && !e.target.closest('.swipe')) closeSwipe(); });
+
 const DEFAULT_CLASSES = ['ตราสารหนี้', 'ประกัน', 'สหกรณ์', 'อื่นๆ'];
 function renderDatalists() {
   const classes = new Set([...DEFAULT_CLASSES, ...state.holdings.map(h => h.assetClass).filter(Boolean)]);
@@ -841,7 +908,7 @@ function fillSettings() {
 $('#saveSettings').onclick = () => {
   const baseChanged = $('#setBase').value !== state.settings.base;
   const proxy = $('#setProxy').value.trim();
-  if (proxy && !/^https:\/\//i.test(proxy)) { toast('Proxy ต้องขึ้นต้นด้วย https://'); return; }
+  if (proxy && !/^https:\/\/[\w.-]+\.workers\.dev\/?$/i.test(proxy)) { toast('URL ต้องเป็นแบบ https://ชื่อ.ชื่อบัญชี.workers.dev'); return; }
   state.settings.base = $('#setBase').value;
   state.settings.refreshSec = Number($('#setRefresh').value);
   state.settings.proxy = proxy;
@@ -849,7 +916,7 @@ $('#saveSettings').onclick = () => {
   preferredProxy = null;
   persist(); schedule(); render();
   toast('บันทึกแล้ว');
-  if (baseChanged || proxy) refresh(true);
+  if (baseChanged || proxy) { lastFailed = []; refresh(true); }
 };
 $('#ghConnect').onclick = async () => {
   const repo = $('#ghRepo').value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/$/g, '');
@@ -925,12 +992,45 @@ $('#clearBtn').onclick = () => {
 };
 
 // ---------- navigation & controls ----------
-document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabbar button').forEach(x => x.classList.toggle('on', x === b));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
-  $('#fab').hidden = b.dataset.view === 'settings';
+function showView(name) {
+  document.querySelectorAll('.tabbar button').forEach(x => x.classList.toggle('on', x.dataset.view === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  $('#fab').hidden = name === 'settings';
+  $('#tip').hidden = true;
+  if (name === 'holdings') render();
   scrollTo(0, 0);
-});
+}
+document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => showView(b.dataset.view));
+$('#proxyBannerBtn').onclick = () => { showView('settings'); setTimeout(() => { $('#proxyCard').scrollIntoView({ block: 'start' }); window.scrollBy(0, -70); }, 50); };
+$('#copyWorker').onclick = async () => {
+  try {
+    const code = await (await fetch('worker/cloudflare-worker.js', { cache: 'no-store' })).text();
+    await navigator.clipboard.writeText(code);
+    toast('คัดลอกโค้ดแล้ว ไปวางใน Cloudflare ได้เลย');
+  } catch { toast('คัดลอกไม่ได้ เปิดลิงก์โค้ดแล้วคัดลอกเองนะ'); }
+};
+$('#saveProxy').onclick = () => {
+  const proxy = $('#setProxy').value.trim().replace(/\/+$/, '');
+  if (proxy && !/^https:\/\/[\w.-]+\.workers\.dev$/i.test(proxy)) { toast('URL ต้องเป็นแบบ https://ชื่อ.ชื่อบัญชี.workers.dev'); return; }
+  state.settings.proxy = proxy;
+  preferredProxy = null; lastFailed = [];
+  persist(); render();
+  toast(proxy ? 'บันทึกแล้ว กำลังดึงราคา…' : 'ลบ URL แล้ว');
+  if (proxy) refresh(true);
+};
+$('#testProxy').onclick = async () => {
+  const url = $('#setProxy').value.trim().replace(/\/+$/, '');
+  if (!/^https:\/\/[\w.-]+\.workers\.dev$/i.test(url)) { toast('URL ต้องเป็นแบบ https://ชื่อ.ชื่อบัญชี.workers.dev'); return; }
+  $('#proxyResult').textContent = 'กำลังทดสอบ…';
+  try {
+    const yurl = YH + '/v8/finance/chart/' + encodeURIComponent('USDTHB=X') + '?range=1d&interval=1d';
+    const d = await fetchWithTimeout(url + '/?url=' + encodeURIComponent(yurl), 12000);
+    const p = d.chart.result[0].meta.regularMarketPrice;
+    $('#proxyResult').textContent = `✅ ใช้ได้ · USD/THB = ${p} · กด "บันทึก" ได้เลย`;
+  } catch (e) {
+    $('#proxyResult').textContent = '❌ ยังใช้ไม่ได้ (' + e.message + ') · เช็กว่ากด Deploy แล้ว และ URL ถูกต้อง';
+  }
+};
 document.querySelectorAll('#breakdownSeg button').forEach(b => {
   b.classList.toggle('on', b.dataset.dim === state.ui.dim);
   b.onclick = () => {

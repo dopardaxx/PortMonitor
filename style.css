@@ -265,3 +265,21 @@ body:not(.unlocked) main, body:not(.unlocked) .tabbar, body:not(.unlocked) .fab,
 @media (max-width: 380px) { .seg button { padding: 5px 7px; font-size: 12px; } }
 .toast.action { pointer-events: auto; display: flex; align-items: center; gap: 14px; }
 .toast button { border: 0; background: var(--surface); color: var(--ink); font-weight: 700; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+
+/* swipe to delete */
+.swipe { position: relative; overflow: hidden; border-top: 1px solid var(--line); }
+.swipe:first-child { border-top: 0; }
+.swipe .item { border-top: 0 !important; position: relative; z-index: 1; background: var(--surface); transition: transform .18s ease; touch-action: pan-y; }
+.swipe-del { position: absolute; top: 0; right: 0; bottom: 0; width: 88px; border: 0; background: var(--danger); color: #fff; font-weight: 700; font-size: 15px; cursor: pointer; visibility: hidden; }
+.swipe.open .swipe-del { visibility: visible; }
+@media (min-width: 900px) {
+  .list .swipe:nth-child(2) { border-top: 0; }
+  .list .swipe:nth-child(odd) { border-right: 1px solid var(--line); }
+}
+table.bd tbody tr { cursor: pointer; }
+table.bd tbody tr:active td { background: var(--surface-2); }
+.group-head.flash { background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 8px; transition: background .4s; }
+.banner { border-color: color-mix(in srgb, var(--down) 40%, transparent); }
+.banner p { margin: 4px 0 10px; color: var(--ink-2); }
+.steps { padding-left: 20px; margin: 0 0 12px; color: var(--ink-2); line-height: 1.7; }
+.steps a { color: var(--accent); }

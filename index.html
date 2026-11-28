@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://corsproxy.io https://api.allorigins.win https://api.codetabs.com https://*.workers.dev; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.allorigins.win https://api.codetabs.com https://*.workers.dev; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Port Monitor</title>
 <meta name="description" content="ติดตามพอร์ตลงทุนแบบเรียลไทม์ ด้วยราคาจาก Yahoo Finance">
@@ -51,6 +51,11 @@
 <main id="main">
   <!-- Overview -->
   <section id="view-overview" class="view active" aria-label="ภาพรวม">
+    <div id="proxyBanner" class="card banner" hidden>
+      <b>ยังดึงราคาไม่ได้</b>
+      <p class="small">ต้องตั้ง "ตัวดึงราคาส่วนตัว" (ฟรี ประมาณ 5 นาที) ทำครั้งเดียว ใช้ได้ทุกเครื่อง</p>
+      <button type="button" class="btn" id="proxyBannerBtn">ตั้งค่าตอนนี้</button>
+    </div>
     <div class="hero card">
       <div class="label">มูลค่าพอร์ต</div>
       <div class="hero-value" id="totalValue">—</div>
@@ -133,11 +138,27 @@
           <option value="0">ไม่อัตโนมัติ (กดเอง)</option>
         </select>
       </label>
-      <label>Proxy URL (ไม่บังคับ)
-        <input id="setProxy" type="url" inputmode="url" placeholder="https://xxx.workers.dev" autocomplete="off">
-        <small>Yahoo ไม่อนุญาตให้เบราว์เซอร์ดึงราคาตรงๆ แอปจึงดึงผ่าน proxy สาธารณะให้อัตโนมัติ ถ้าดึงราคาไม่ขึ้นบ่อยๆ ให้สร้าง proxy ของตัวเองฟรีบน Cloudflare ตามวิธีใน README แล้วนำ URL มาใส่ช่องนี้</small>
-      </label>
       <button type="button" class="btn" id="saveSettings">บันทึก</button>
+    </div>
+
+    <div class="card form" id="proxyCard">
+      <h2>ตัวดึงราคาส่วนตัว</h2>
+      <p class="muted small">Yahoo ไม่ให้เว็บดึงราคาตรงๆ ต้องมีตัวกลาง ทำฟรีบน Cloudflare ได้ ตัวนี้รับคำขอจากเว็บของคุณเท่านั้น</p>
+      <ol class="steps small">
+        <li>กด <b>คัดลอกโค้ด</b> ด้านล่าง</li>
+        <li>เปิด <a href="https://dash.cloudflare.com/sign-up/workers-and-pages" target="_blank" rel="noopener noreferrer">dash.cloudflare.com</a> → สมัครหรือล็อกอิน → <b>Workers &amp; Pages</b> → <b>Create</b> → <b>Start with Hello World!</b> → <b>Deploy</b></li>
+        <li>กด <b>Edit code</b> → ลบโค้ดเดิมทั้งหมด → วางโค้ดที่คัดลอกไว้ → กด <b>Deploy</b></li>
+        <li>คัดลอก URL ที่ลงท้ายด้วย <b>.workers.dev</b> มาใส่ช่องด้านล่าง → กด <b>ทดสอบ</b> → <b>บันทึก</b></li>
+      </ol>
+      <button type="button" class="btn ghost" id="copyWorker">คัดลอกโค้ด</button>
+      <label>URL ตัวดึงราคา
+        <input id="setProxy" type="url" inputmode="url" placeholder="https://xxx.yyy.workers.dev" autocomplete="off" spellcheck="false">
+      </label>
+      <p id="proxyResult" class="small"></p>
+      <div class="row">
+        <button type="button" class="btn ghost" id="testProxy">ทดสอบ</button>
+        <button type="button" class="btn" id="saveProxy">บันทึก</button>
+      </div>
     </div>
 
     <div class="card form">
