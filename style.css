@@ -263,3 +263,5 @@ body:not(.unlocked) main, body:not(.unlocked) .tabbar, body:not(.unlocked) .fab,
 .grid2.fit:has(> label[hidden]) { grid-template-columns: 1fr; }
 .seg button { padding: 5px 10px; }
 @media (max-width: 380px) { .seg button { padding: 5px 7px; font-size: 12px; } }
+.toast.action { pointer-events: auto; display: flex; align-items: center; gap: 14px; }
+.toast button { border: 0; background: var(--surface); color: var(--ink); font-weight: 700; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer; }

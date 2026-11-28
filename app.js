@@ -614,6 +614,7 @@ function openSheet(id) {
   $('#fBroker').value = h ? h.broker || '' : '';
   $('#fManual').value = h && h.manualPrice != null ? h.manualPrice : '';
   $('#deleteBtn').hidden = !h;
+  $('#dupBtn').hidden = !h;
   $('#searchResults').innerHTML = '';
   applyType(type, !h);
   if (h) $('#fCurrency').value = h.currency || '';
@@ -717,18 +718,46 @@ $('#holdingForm').addEventListener('submit', e => {
     currency,
   };
   const i = state.holdings.findIndex(x => x.id === h.id);
+  const snap = snapshot();
   if (i >= 0) state.holdings[i] = h; else state.holdings.push(h);
   persist();
   closeSheet();
   render();
   refresh(false);
+  toastUndo((i >= 0 ? 'แก้ไข ' : 'เพิ่ม ') + (h.name || h.symbol || TYPES[h.type].label) + ' แล้ว', snap);
 });
 
 $('#deleteBtn').onclick = () => {
-  if (!editingId || !confirm('ลบรายการนี้?')) return;
+  if (!editingId) return;
+  const snap = snapshot();
   state.holdings = state.holdings.filter(h => h.id !== editingId);
   persist(); closeSheet(); render();
+  toastUndo('ลบรายการแล้ว', snap);
 };
+// duplicate: same form, saved as a new item (e.g. same stock at another broker)
+$('#dupBtn').onclick = () => {
+  editingId = null;
+  $('#sheetTitle').textContent = 'เพิ่มรายการ (สำเนา)';
+  $('#deleteBtn').hidden = $('#dupBtn').hidden = true;
+  $('#fQty').focus();
+  toast('สร้างสำเนาแล้ว แก้ไขแล้วกดบันทึก');
+};
+
+// undo the last add / edit / delete
+const snapshot = () => JSON.stringify(state.holdings);
+function toastUndo(msg, snap) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span><button type="button" id="undoBtn">เลิกทำ</button>`;
+  t.classList.add('show', 'action');
+  $('#undoBtn').onclick = () => {
+    state.holdings = JSON.parse(snap);
+    persist(); render(); refresh(false);
+    t.classList.remove('show', 'action');
+    toast('เลิกทำแล้ว');
+  };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show', 'action'), 6000);
+}
 
 // ---------- demo ----------
 function loadDemo() {
@@ -877,6 +906,7 @@ $('#refreshBtn').onclick = () => refresh(true);
 let toastTimer;
 function toast(msg) {
   const t = $('#toast');
+  t.classList.remove('action');
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
