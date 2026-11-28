@@ -260,3 +260,6 @@ body:not(.unlocked) main, body:not(.unlocked) .tabbar, body:not(.unlocked) .fab,
 }
 .form .row .btn { margin-top: 0; }
 .form label.btn { font-size: 15px; color: var(--ink); margin-bottom: 0; display: inline-flex; }
+.grid2.fit:has(> label[hidden]) { grid-template-columns: 1fr; }
+.seg button { padding: 5px 10px; }
+@media (max-width: 380px) { .seg button { padding: 5px 7px; font-size: 12px; } }

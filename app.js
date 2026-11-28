@@ -228,6 +228,43 @@ function normCurrency(cur) {
 }
 const fxSymbol = (from, to) => `${from}${to}=X`;
 
+// ---------- asset types & brokers ----------
+// kind decides which form fields apply and how the price is found
+const TYPES = {
+  th_stock:      { label: 'หุ้นไทย',          cls: 'หุ้น',     kind: 'market', suffix: '.BK', ph: 'เช่น PTT, KBANK' },
+  us_stock:      { label: 'หุ้น US',          cls: 'หุ้น',     kind: 'market', ph: 'เช่น AAPL, NVDA, VOO' },
+  dr:            { label: 'DR',               cls: 'หุ้น',     kind: 'market', suffix: '.BK', ph: 'เช่น AAPL80 · ถ้า Yahoo ไม่มี ให้ใส่ราคาเอง' },
+  th_fund:       { label: 'กองทุนไทย',        cls: 'กองทุน',   kind: 'nav', cur: 'THB' },
+  fx_fund:       { label: 'กองทุนต่างประเทศ', cls: 'กองทุน',   kind: 'market', ph: 'สัญลักษณ์ Yahoo หรือเว้นว่างแล้วใส่ NAV เอง' },
+  us_gold:       { label: 'ทอง US',           cls: 'ทองคำ',    kind: 'market', def: 'GC=F', ph: 'GC=F (ต่อออนซ์) หรือ GLD, IAU' },
+  th_gold_bar:   { label: 'ทองแท่งไทย',       cls: 'ทองคำ',    kind: 'thgold', sym: 'THGOLD-BAR' },
+  th_gold_jewel: { label: 'ทองรูปพรรณไทย',    cls: 'ทองคำ',    kind: 'thgold', sym: 'THGOLD-JEWEL' },
+  cash_th:       { label: 'เงินสดไทย',        cls: 'เงินสด',   kind: 'cash', cur: 'THB' },
+  cash_us:       { label: 'เงินสด US',        cls: 'เงินสด',   kind: 'cash', cur: 'USD' },
+  house:         { label: 'บ้าน',             cls: 'อสังหาฯ',  kind: 'property' },
+  condo:         { label: 'คอนโด',            cls: 'อสังหาฯ',  kind: 'property' },
+  land:          { label: 'ที่ดิน',           cls: 'อสังหาฯ',  kind: 'property' },
+  crypto:        { label: 'คริปโต',           cls: 'คริปโต',   kind: 'market', ph: 'เช่น BTC-USD, ETH-USD' },
+  other:         { label: 'อื่นๆ',            cls: '',         kind: 'market', ph: 'สัญลักษณ์ Yahoo หรือเว้นว่างแล้วใส่ราคาเอง' },
+};
+const BROKERS = ['Dime', 'Webull', 'บัวหลวง', 'KKP', 'InnovestX'];
+const typeOf = h => TYPES[h.type] || null;
+const isVirtual = s => /^THGOLD-/.test(s || '');
+
+// Thai gold estimated from world gold (GC=F, USD/oz) x USDTHB.
+// 1 baht-weight bar = 15.244 g, purity 96.5%. Jewellery buy-back ~2% below bar buy-back.
+const OZ = 31.1035;
+function computeThaiGold() {
+  const g = quotes['GC=F'], fx = quotes['USDTHB=X'];
+  if (!g || !fx) return;
+  const per = (p, f) => p * f / OZ * 15.244 * 0.965;
+  const r50 = x => Math.round(x / 50) * 50;
+  const bar = per(g.price, fx.price), barPrev = per(g.prev, fx.prev);
+  const base = { currency: 'THB', type: 'GOLD', exch: 'ประมาณการ', time: Date.now(), fetched: Date.now() };
+  quotes['THGOLD-BAR'] = { ...base, price: r50(bar), prev: r50(barPrev), name: 'ทองแท่ง 96.5% (ประมาณจากราคาโลก)' };
+  quotes['THGOLD-JEWEL'] = { ...base, price: r50(bar * 0.98), prev: r50(barPrev * 0.98), name: 'ทองรูปพรรณ 96.5% ราคารับซื้อ (ประมาณ)' };
+}
+
 // ---------- refresh ----------
 let refreshing = false;
 let lastRefresh = 0;
@@ -243,18 +280,22 @@ async function refresh(manual) {
   if (refreshing) return;
   refreshing = true;
   setStatus('busy');
-  const syms = [...new Set(state.holdings.filter(h => h.symbol && h.manualPrice == null).map(h => h.symbol))];
+  const syms = [...new Set(state.holdings.filter(h => h.symbol && !isVirtual(h.symbol) && h.manualPrice == null).map(h => h.symbol))];
+  if (state.holdings.some(h => isVirtual(h.symbol) && h.manualPrice == null)) {
+    ['GC=F', 'USDTHB=X'].forEach(x => { if (!syms.includes(x)) syms.push(x); });
+  }
   // also need currency for manual-priced holdings with a symbol but no explicit currency
-  state.holdings.forEach(h => { if (h.symbol && h.manualPrice != null && !h.currency && !syms.includes(h.symbol)) syms.push(h.symbol); });
+  state.holdings.forEach(h => { if (h.symbol && !isVirtual(h.symbol) && h.manualPrice != null && !h.currency && !syms.includes(h.symbol)) syms.push(h.symbol); });
 
   let failed = [];
   const res = await pool(syms, 4, fetchQuote);
   res.forEach((r, i) => { if (r.ok) quotes[syms[i]] = r.value; else failed.push(syms[i]); });
+  computeThaiGold();
 
   // FX pairs to the base currency
   const base = state.settings.base;
   const curs = [...new Set(state.holdings.map(h => holdingCurrency(h).cur))].filter(c => c !== base);
-  const fxSyms = curs.map(c => fxSymbol(c, base));
+  const fxSyms = curs.map(c => fxSymbol(c, base)).filter(x => !(quotes[x] && Date.now() - quotes[x].fetched < 5000));
   const fxRes = await pool(fxSyms, 4, fetchQuote);
   fxRes.forEach((r, i) => { if (r.ok) quotes[fxSyms[i]] = r.value; else failed.push(fxSyms[i]); });
 
@@ -312,10 +353,12 @@ function computeRows() {
     const dayPct = ok && prev ? (price - prev) / prev : null;
     return {
       h, q, cur, price, value, cost, pnl, pnlPct, day, dayPct, ok, manual,
-      name: h.name || (q && q.name) || '',
-      label: h.symbol || h.name || 'ไม่มีชื่อ',
-      assetClass: h.assetClass || 'ไม่ระบุ',
+      name: (h.symbol && !isVirtual(h.symbol) ? h.name || (q && q.name) : (q && isVirtual(h.symbol) && !manual ? q.name : '')) || '',
+      label: (h.symbol && !isVirtual(h.symbol) ? h.symbol.replace(/\.BK$/, '') : '') || h.name || (typeOf(h) ? typeOf(h).label : 'ไม่มีชื่อ'),
+      assetClass: (typeOf(h) && typeOf(h).cls) || h.assetClass || 'ไม่ระบุ',
+      type: typeOf(h) ? typeOf(h).label : (h.assetClass || 'ไม่ระบุ'),
       bucket: h.bucket || 'ไม่ระบุ',
+      broker: h.broker || 'ถือเอง / ไม่ระบุ',
     };
   });
 }
@@ -378,6 +421,7 @@ const cls = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 const arrow = v => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');
 
 // ---------- rendering ----------
+const DIM_LABEL = { assetClass: 'หมวด', type: 'ประเภท', bucket: 'Bucket', broker: 'โบรก' };
 function render() {
   const rows = computeRows();
   renderOverview(rows);
@@ -403,7 +447,7 @@ function renderOverview(rows) {
     return;
   }
 
-  const dim = state.ui.dim;
+  const dim = DIM_LABEL[state.ui.dim] ? state.ui.dim : 'assetClass';
   const groups = groupRows(rows, dim).sort((a, b) => b.value - a.value);
   const total = groups.reduce((a, g) => a + Math.max(g.value, 0), 0) || 1;
   const bar = groups.filter(g => g.value > 0).map((g, i) =>
@@ -415,8 +459,8 @@ function renderOverview(rows) {
       <td>${money(g.value)}</td>
       <td class="${cls(g.pnl)}">${money(g.pnl, undefined, { signed: true })}<span class="sub ${cls(g.pnl)}">${pct(g.pnlPct)}</span></td>
     </tr>`).join('');
-  bd.innerHTML = `<div class="sbar" role="img" aria-label="สัดส่วนตาม ${dim === 'bucket' ? 'Bucket' : 'Asset class'}">${bar}</div>
-    <table class="bd"><thead><tr><th>${dim === 'bucket' ? 'Bucket' : 'Asset class'} · สัดส่วน</th><th>มูลค่า</th><th>P&amp;L</th></tr></thead><tbody>${body}</tbody></table>
+  bd.innerHTML = `<div class="sbar" role="img" aria-label="สัดส่วนตาม ${DIM_LABEL[dim]}">${bar}</div>
+    <table class="bd"><thead><tr><th>${DIM_LABEL[dim]} · สัดส่วน</th><th>มูลค่า</th><th>P&amp;L</th></tr></thead><tbody>${body}</tbody></table>
     ${t.missing ? `<p class="muted small">* ยังไม่มีราคา ${t.missing} รายการ จึงยังไม่รวมในยอด</p>` : ''}`;
   wireBarHover(bd, groups, total);
 
@@ -467,11 +511,11 @@ function renderHoldings(rows) {
   const sorted = [...rows].sort(sorters[sortBy] || sorters.value);
   const item = r => `
     <button type="button" class="item" data-id="${r.h.id}">
-      <div class="sym">${esc(r.label)}<span class="tag">${esc(groupBy === 'assetClass' ? r.bucket : r.assetClass)}</span>${r.manual ? '<span class="tag">ราคาเอง</span>' : ''}${!r.ok ? '<span class="tag warn">รอราคา</span>' : ''}</div>
+      <div class="sym">${esc(r.label)}<span class="tag">${esc(groupBy === 'type' ? r.broker : r.type)}</span>${r.h.broker && groupBy !== 'broker' && groupBy !== 'type' ? `<span class="tag">${esc(r.h.broker)}</span>` : ''}${r.manual && !(typeOf(r.h) && typeOf(r.h).kind === 'cash') ? '<span class="tag">ราคาเอง</span>' : ''}${!r.ok ? '<span class="tag warn">รอราคา</span>' : ''}</div>
       <div class="val">${money(r.value)}</div>
       <div class="nm">${esc(r.name)}</div>
       <div class="pnl ${cls(r.pnl)}">${arrow(r.pnl)}${money(r.pnl, undefined, { signed: true })} (${pct(r.pnlPct)})</div>
-      <div class="meta"><span>${num(r.h.qty)} × ${r.price != null ? money(r.price, r.cur) : '—'} · ทุน ${money(r.h.cost, r.cur)}</span>
+      <div class="meta"><span>${metaText(r)}</span>
         <span class="${cls(r.dayPct)}">${r.manual ? '' : 'วันนี้ ' + pct(r.dayPct)}</span></div>
     </button>`;
 
@@ -487,54 +531,106 @@ function renderHoldings(rows) {
   el.querySelectorAll('.item').forEach(b => b.onclick = () => openSheet(b.dataset.id));
 }
 
-const DEFAULT_CLASSES = ['หุ้นไทย', 'หุ้นต่างประเทศ', 'ETF', 'กองทุน', 'ทองคำ', 'คริปโต', 'ตราสารหนี้', 'เงินสด'];
+function metaText(r) {
+  const k = typeOf(r.h) ? typeOf(r.h).kind : 'market';
+  if (k === 'cash') return `${money(r.h.qty, r.cur)}`;
+  if (k === 'property') return `ซื้อ ${money(r.h.cost, r.cur)} · ประเมิน ${money(r.price, r.cur)}`;
+  const unit = k === 'thgold' ? ' บาท' : '';
+  return `${num(r.h.qty)}${unit} × ${r.price != null ? money(r.price, r.cur) : '—'} · ทุน ${money(r.h.cost, r.cur)}`;
+}
+const DEFAULT_CLASSES = ['ตราสารหนี้', 'ประกัน', 'สหกรณ์', 'อื่นๆ'];
 function renderDatalists() {
   const classes = new Set([...DEFAULT_CLASSES, ...state.holdings.map(h => h.assetClass).filter(Boolean)]);
   const buckets = new Set(['ระยะยาว', 'ปันผล', 'เก็งกำไร', 'เงินสำรอง', ...state.holdings.map(h => h.bucket).filter(Boolean)]);
+  const brokers = new Set([...BROKERS, ...state.holdings.map(h => h.broker).filter(Boolean)]);
+  $('#brokerList').innerHTML = [...brokers].map(c => `<option value="${esc(c)}">`).join('');
   $('#classList').innerHTML = [...classes].map(c => `<option value="${esc(c)}">`).join('');
   $('#bucketList').innerHTML = [...buckets].map(c => `<option value="${esc(c)}">`).join('');
-}
-
-function classFromType(type, symbol) {
-  const t = (type || '').toUpperCase();
-  if (t === 'EQUITY') return /\.BK$/i.test(symbol) ? 'หุ้นไทย' : 'หุ้นต่างประเทศ';
-  if (t === 'ETF') return 'ETF';
-  if (t === 'MUTUALFUND') return 'กองทุน';
-  if (t === 'CRYPTOCURRENCY') return 'คริปโต';
-  if (t === 'FUTURE' || t === 'COMMODITY') return /^(GC|SI|PL|PA|MGC)=F$/i.test(symbol) ? 'ทองคำ' : 'สินค้าโภคภัณฑ์';
-  if (t === 'CURRENCY') return 'เงินสด';
-  if (t === 'INDEX') return 'ดัชนี';
-  return '';
 }
 
 // ---------- add / edit sheet ----------
 let editingId = null;
 const sheet = $('#sheet');
 
+const KIND_UI = {
+  market:   { show: ['Symbol', 'Qty', 'Cost', 'Manual', 'Currency'], name: 'ชื่อที่แสดง (ไม่บังคับ)',
+              qty: 'จำนวน (หุ้น / หน่วย)', cost: 'ต้นทุนเฉลี่ย / หน่วย', manual: 'ราคาเอง (ไม่บังคับ · ว่าง = ดึงอัตโนมัติ)' },
+  thgold:   { show: ['Qty', 'Cost', 'Manual'], name: 'ชื่อ (ไม่บังคับ)',
+              qty: 'น้ำหนัก (บาททองคำ)', cost: 'ต้นทุน / บาททองคำ', manual: 'ราคารับซื้อเอง / บาท (ไม่บังคับ · ว่าง = ประมาณจากราคาโลก)' },
+  nav:      { show: ['Qty', 'Cost', 'Manual', 'Currency'], name: 'ชื่อกองทุน เช่น K-USA-A(A)',
+              qty: 'จำนวนหน่วยลงทุน', cost: 'NAV เฉลี่ยที่ซื้อ', manual: 'NAV ล่าสุด' },
+  cash:     { show: ['Qty'], name: 'ชื่อ เช่น ออมทรัพย์ KKP (ไม่บังคับ)', qty: 'จำนวนเงิน' },
+  property: { show: ['Cost', 'Manual', 'Currency'], name: 'ชื่อ เช่น คอนโดสุขุมวิท',
+              cost: 'ราคาซื้อ (รวม)', manual: 'มูลค่าประเมินปัจจุบัน (รวม)' },
+};
+const FIELDS = ['Symbol', 'Qty', 'Cost', 'Manual', 'Currency', 'Class'];
+
+function guessType(h) {
+  if (h.type && TYPES[h.type]) return h.type;
+  const s = h.symbol || '';
+  if (s === 'THGOLD-BAR') return 'th_gold_bar';
+  if (s === 'THGOLD-JEWEL') return 'th_gold_jewel';
+  if (/^(GC|MGC)=F$/.test(s)) return 'us_gold';
+  if (/-USD$/.test(s)) return 'crypto';
+  if (/\d{2}\.BK$/.test(s)) return 'dr';
+  if (/\.BK$/.test(s)) return 'th_stock';
+  if (!s && h.manualPrice === 1 && h.cost === 1) return h.currency === 'USD' ? 'cash_us' : 'cash_th';
+  return 'other';
+}
+
+function applyType(type, fresh) {
+  const t = TYPES[type] || TYPES.other;
+  const ui = KIND_UI[t.kind];
+  FIELDS.forEach(f => { $('#w' + f).hidden = !(ui.show.includes(f) || (f === 'Class' && type === 'other')); });
+  $('#lQty').textContent = ui.qty || '';
+  $('#lCost').textContent = ui.cost || '';
+  $('#lManual').textContent = ui.manual || '';
+  $('#fName').placeholder = ui.name;
+  $('#fSymbol').placeholder = t.ph || 'สัญลักษณ์ Yahoo';
+  $('#fManual').required = t.kind === 'nav' || t.kind === 'property';
+  if (fresh) {
+    if (t.def && !$('#fSymbol').value) $('#fSymbol').value = t.def;
+    if (!t.def && t.kind === 'market' && TYPES[type] !== TYPES.other) { /* keep what user typed */ }
+    $('#fCurrency').value = t.kind === 'property' ? 'THB' : (t.cur || '');
+  }
+  if (t.kind === 'thgold') {
+    const q = quotes[t.sym];
+    $('#formPreview').textContent = q ? `ราคาประมาณ ${money(q.price, 'THB')} / บาท · ${q.name}` : 'ราคาประมาณจากราคาทองโลก × ค่าเงินบาท (อัปเดตหลังบันทึก)';
+  } else if (fresh) $('#formPreview').textContent = '';
+}
+
 function openSheet(id) {
   editingId = id || null;
   const h = id ? state.holdings.find(x => x.id === id) : null;
+  const type = h ? guessType(h) : ($('#fType').dataset.last || 'th_stock');
   $('#sheetTitle').textContent = h ? 'แก้ไขรายการ' : 'เพิ่มรายการ';
-  $('#fSymbol').value = h ? h.symbol || '' : '';
+  $('#fType').value = type;
+  $('#fSymbol').value = h && !isVirtual(h.symbol) ? h.symbol || '' : '';
   $('#fName').value = h ? h.name || '' : '';
-  $('#fQty').value = h ? h.qty : '';
+  $('#fQty').value = h ? (typeOf({ type }).kind === 'property' ? '' : h.qty) : '';
   $('#fCost').value = h ? h.cost : '';
   $('#fClass').value = h ? h.assetClass || '' : '';
   $('#fBucket').value = h ? h.bucket || '' : '';
+  $('#fBroker').value = h ? h.broker || '' : '';
   $('#fManual').value = h && h.manualPrice != null ? h.manualPrice : '';
-  $('#fCurrency').value = h ? h.currency || '' : '';
-  $('#manualBox').open = !!(h && (h.manualPrice != null || h.currency));
   $('#deleteBtn').hidden = !h;
   $('#searchResults').innerHTML = '';
-  $('#formPreview').textContent = h && h.symbol && quotes[h.symbol] ? previewText(quotes[h.symbol]) : '';
+  applyType(type, !h);
+  if (h) $('#fCurrency').value = h.currency || '';
+  if (h && h.symbol && quotes[h.symbol] && !isVirtual(h.symbol)) $('#formPreview').textContent = previewText(quotes[h.symbol]);
   sheet.showModal();
-  if (!h) setTimeout(() => $('#fSymbol').focus(), 50);
 }
 function closeSheet() { sheet.close(); }
 $('#closeSheet').onclick = closeSheet;
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
+$('#fType').addEventListener('change', e => { $('#fType').dataset.last = e.target.value; applyType(e.target.value, true); });
 
 const previewText = q => `ราคาล่าสุด ${num(q.price)} ${q.currency}${q.name ? ' · ' + q.name : ''}`;
+function withSuffix(sym) {
+  const t = TYPES[$('#fType').value];
+  sym = sym.trim().toUpperCase();
+  return sym && t && t.suffix && !sym.includes('.') && !sym.includes('=') ? sym + t.suffix : sym;
+}
 
 let searchTimer = null, searchSeq = 0;
 $('#fSymbol').addEventListener('input', e => {
@@ -544,24 +640,25 @@ $('#fSymbol').addEventListener('input', e => {
   searchTimer = setTimeout(async () => {
     const seq = ++searchSeq;
     try {
-      const list = await searchSymbols(q);
+      const t = TYPES[$('#fType').value];
+      let list = await searchSymbols(q);
+      if (t && t.suffix) list = list.sort((a, b) => b.symbol.endsWith(t.suffix) - a.symbol.endsWith(t.suffix));
       if (seq !== searchSeq) return;
       $('#searchResults').innerHTML = list.map(x =>
-        `<button type="button" data-s="${esc(x.symbol)}" data-t="${esc(x.type)}" data-n="${esc(x.name)}"><b>${esc(x.symbol)}</b><small>${esc(x.name)} · ${esc(x.exch)}</small></button>`).join('');
-      $('#searchResults').querySelectorAll('button').forEach(b => b.onclick = () => pickSymbol(b.dataset.s, b.dataset.t, b.dataset.n));
+        `<button type="button" data-s="${esc(x.symbol)}" data-n="${esc(x.name)}"><b>${esc(x.symbol)}</b><small>${esc(x.name)} · ${esc(x.exch)}</small></button>`).join('');
+      $('#searchResults').querySelectorAll('button').forEach(b => b.onclick = () => pickSymbol(b.dataset.s, b.dataset.n));
     } catch { /* search is optional */ }
   }, 350);
 });
 $('#fSymbol').addEventListener('blur', () => setTimeout(() => {
   $('#searchResults').innerHTML = '';
-  const s = $('#fSymbol').value.trim().toUpperCase();
-  if (s) checkSymbol(s);
+  const s = withSuffix($('#fSymbol').value);
+  if (s) { $('#fSymbol').value = s; checkSymbol(s); }
 }, 200));
 
-function pickSymbol(sym, type, name) {
+function pickSymbol(sym, name) {
   $('#fSymbol').value = sym;
   $('#searchResults').innerHTML = '';
-  if (!$('#fClass').value) $('#fClass').value = classFromType(type, sym);
   if (!$('#fName').value && name) $('#fName').placeholder = name;
   checkSymbol(sym);
   $('#fQty').focus();
@@ -573,7 +670,6 @@ async function checkSymbol(sym) {
     const q = await fetchQuote(sym);
     quotes[sym] = q;
     $('#formPreview').textContent = previewText(q);
-    if (!$('#fClass').value) $('#fClass').value = classFromType(q.type, sym);
   } catch (e) {
     $('#formPreview').textContent = 'เช็กราคาไม่ได้ (' + e.message + ') · ยังบันทึกได้ หรือใส่ราคาเอง';
   }
@@ -581,20 +677,42 @@ async function checkSymbol(sym) {
 
 $('#holdingForm').addEventListener('submit', e => {
   e.preventDefault();
-  const qty = parseFloat($('#fQty').value), cost = parseFloat($('#fCost').value);
-  const symbol = $('#fSymbol').value.trim().toUpperCase();
+  const type = $('#fType').value;
+  const t = TYPES[type] || TYPES.other;
+  const f = id => { const v = parseFloat($(id).value); return isFinite(v) ? v : null; };
   const name = $('#fName').value.trim();
-  const manualRaw = $('#fManual').value.trim();
-  if (!symbol && !name) { toast('ใส่สัญลักษณ์หรือชื่ออย่างน้อยหนึ่งอย่าง'); return; }
-  if (!isFinite(qty) || !isFinite(cost)) { toast('ใส่จำนวนและต้นทุนให้ครบ'); return; }
-  if (!symbol && manualRaw === '') { toast('ไม่มีสัญลักษณ์ ต้องใส่ราคาเอง'); $('#manualBox').open = true; return; }
+  let symbol = '', qty = f('#fQty'), cost = f('#fCost'), manual = f('#fManual'), currency = $('#fCurrency').value;
+  const need = (cond, msg) => { if (!cond) { toast(msg); throw 0; } };
+  try {
+    switch (t.kind) {
+      case 'cash':
+        need(qty != null, 'ใส่จำนวนเงิน');
+        cost = 1; manual = 1; currency = t.cur; break;
+      case 'property':
+        need(cost != null && manual != null, 'ใส่ราคาซื้อและมูลค่าประเมิน');
+        qty = 1; currency = currency || 'THB'; break;
+      case 'nav':
+        need(qty != null && cost != null && manual != null, 'ใส่จำนวนหน่วย NAV ที่ซื้อ และ NAV ล่าสุด');
+        currency = currency || t.cur || 'THB'; break;
+      case 'thgold':
+        need(qty != null && cost != null, 'ใส่น้ำหนักและต้นทุน');
+        symbol = t.sym; currency = 'THB'; break;
+      default:
+        symbol = withSuffix($('#fSymbol').value);
+        need(qty != null && cost != null, 'ใส่จำนวนและต้นทุนให้ครบ');
+        need(symbol || manual != null, 'ใส่สัญลักษณ์ หรือใส่ราคาเอง');
+        need(symbol || name, 'ใส่ชื่อรายการ');
+        if (!symbol) currency = currency || state.settings.base;
+    }
+  } catch { return; }
   const h = {
     id: editingId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
-    symbol, name, qty, cost,
-    assetClass: $('#fClass').value.trim(),
+    type, symbol, name, qty, cost,
+    assetClass: t.cls || $('#fClass').value.trim(),
     bucket: $('#fBucket').value.trim(),
-    manualPrice: manualRaw === '' ? null : parseFloat(manualRaw),
-    currency: $('#fCurrency').value || (symbol ? '' : state.settings.base),
+    broker: $('#fBroker').value.trim(),
+    manualPrice: manual,
+    currency,
   };
   const i = state.holdings.findIndex(x => x.id === h.id);
   if (i >= 0) state.holdings[i] = h; else state.holdings.push(h);
@@ -613,14 +731,19 @@ $('#deleteBtn').onclick = () => {
 // ---------- demo ----------
 function loadDemo() {
   const id = () => Math.random().toString(36).slice(2, 10);
+  const H = (type, o) => ({ id: id(), type, symbol: '', name: '', manualPrice: null, currency: '', bucket: '', broker: '', ...o, assetClass: TYPES[type].cls });
   state.holdings = [
-    { id: id(), symbol: 'PTT.BK', name: '', qty: 2000, cost: 33.5, assetClass: 'หุ้นไทย', bucket: 'ปันผล', manualPrice: null, currency: '' },
-    { id: id(), symbol: 'ADVANC.BK', name: '', qty: 300, cost: 245, assetClass: 'หุ้นไทย', bucket: 'ปันผล', manualPrice: null, currency: '' },
-    { id: id(), symbol: 'AAPL', name: '', qty: 15, cost: 180, assetClass: 'หุ้นต่างประเทศ', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
-    { id: id(), symbol: 'VOO', name: '', qty: 6, cost: 450, assetClass: 'ETF', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
-    { id: id(), symbol: 'GC=F', name: 'ทองคำ', qty: 1, cost: 2400, assetClass: 'ทองคำ', bucket: 'ระยะยาว', manualPrice: null, currency: '' },
-    { id: id(), symbol: 'BTC-USD', name: '', qty: 0.05, cost: 60000, assetClass: 'คริปโต', bucket: 'เก็งกำไร', manualPrice: null, currency: '' },
-    { id: id(), symbol: '', name: 'เงินสด', qty: 50000, cost: 1, assetClass: 'เงินสด', bucket: 'เงินสำรอง', manualPrice: 1, currency: 'THB' },
+    H('th_stock', { symbol: 'PTT.BK', qty: 2000, cost: 33.5, bucket: 'ปันผล', broker: 'บัวหลวง' }),
+    H('th_stock', { symbol: 'ADVANC.BK', qty: 300, cost: 245, bucket: 'ปันผล', broker: 'InnovestX' }),
+    H('us_stock', { symbol: 'AAPL', qty: 15, cost: 180, bucket: 'ระยะยาว', broker: 'Dime' }),
+    H('us_stock', { symbol: 'VOO', qty: 6, cost: 450, bucket: 'ระยะยาว', broker: 'Webull' }),
+    H('us_gold', { symbol: 'GC=F', qty: 1, cost: 2400, bucket: 'ระยะยาว', broker: 'Webull' }),
+    H('th_gold_bar', { symbol: 'THGOLD-BAR', qty: 2, cost: 38500, currency: 'THB', bucket: 'ระยะยาว' }),
+    H('th_gold_jewel', { symbol: 'THGOLD-JEWEL', qty: 1, cost: 40000, currency: 'THB', bucket: 'ระยะยาว' }),
+    H('th_fund', { name: 'K-USA-A(A)', qty: 5000, cost: 14.2, manualPrice: 16.85, currency: 'THB', bucket: 'ระยะยาว', broker: 'KKP' }),
+    H('cash_th', { name: 'ออมทรัพย์ KKP', qty: 150000, cost: 1, manualPrice: 1, currency: 'THB', bucket: 'เงินสำรอง', broker: 'KKP' }),
+    H('cash_us', { name: 'USD ใน Dime', qty: 1200, cost: 1, manualPrice: 1, currency: 'USD', bucket: 'เงินสำรอง', broker: 'Dime' }),
+    H('condo', { name: 'คอนโด', qty: 1, cost: 3200000, manualPrice: 3500000, currency: 'THB', bucket: 'อสังหาฯ' }),
   ];
   persist(); render(); refresh(true);
   toast('โหลดข้อมูลตัวอย่างแล้ว · แก้หรือลบได้ทุกรายการ');
@@ -717,7 +840,8 @@ function sanitizeHolding(h) {
   if (n(h.qty) == null || n(h.cost) == null) return null;
   return { id: str(h.id) || Math.random().toString(36).slice(2, 10), symbol: str(h.symbol).toUpperCase(), name: str(h.name),
     qty: n(h.qty), cost: n(h.cost), assetClass: str(h.assetClass), bucket: str(h.bucket),
-    manualPrice: n(h.manualPrice), currency: str(h.currency).toUpperCase() };
+    manualPrice: n(h.manualPrice), currency: str(h.currency).toUpperCase(),
+    type: TYPES[h.type] ? h.type : '', broker: str(h.broker) };
 }
 $('#clearBtn').onclick = () => {
   if (!confirm('ลบข้อมูลพอร์ตทั้งหมดในเครื่องนี้? (ไฟล์บน GitHub ไม่ถูกลบ)')) return;

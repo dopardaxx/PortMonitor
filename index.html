@@ -74,7 +74,9 @@
       <div class="card-head">
         <h2>สัดส่วนพอร์ต</h2>
         <div class="seg" role="tablist" id="breakdownSeg">
-          <button type="button" role="tab" data-dim="assetClass" class="on">Asset class</button>
+          <button type="button" role="tab" data-dim="assetClass" class="on">หมวด</button>
+          <button type="button" role="tab" data-dim="type">ประเภท</button>
+          <button type="button" role="tab" data-dim="broker">โบรก</button>
           <button type="button" role="tab" data-dim="bucket">Bucket</button>
         </div>
       </div>
@@ -93,14 +95,16 @@
       <label class="select">จัดกลุ่ม
         <select id="groupBy">
           <option value="none">ไม่จัดกลุ่ม</option>
-          <option value="assetClass">Asset class</option>
+          <option value="assetClass">หมวด</option>
+          <option value="type">ประเภท</option>
+          <option value="broker">โบรกเกอร์</option>
           <option value="bucket">Bucket</option>
         </select>
       </label>
       <label class="select">เรียง
         <select id="sortBy">
           <option value="value">มูลค่า</option>
-          <option value="pnl">P&amp;L (บาท)</option>
+          <option value="pnl">P&amp;L (มูลค่า)</option>
           <option value="pnlPct">P&amp;L %</option>
           <option value="dayPct">วันนี้ %</option>
           <option value="symbol">ชื่อ A-Z</option>
@@ -210,48 +214,57 @@
       <button type="button" class="icon-btn" id="closeSheet" aria-label="ปิด">✕</button>
     </div>
 
-    <label>สัญลักษณ์ (Yahoo)
-      <input id="fSymbol" placeholder="เช่น PTT.BK, AAPL, BTC-USD, GC=F" autocapitalize="characters" spellcheck="false">
+    <label>ประเภทสินทรัพย์
+      <select id="fType">
+        <optgroup label="หุ้น"><option value="th_stock">หุ้นไทย</option><option value="us_stock">หุ้น US</option><option value="dr">DR</option></optgroup>
+        <optgroup label="กองทุน"><option value="th_fund">กองทุนไทย</option><option value="fx_fund">กองทุนต่างประเทศ</option></optgroup>
+        <optgroup label="ทองคำ"><option value="us_gold">ทอง US</option><option value="th_gold_bar">ทองแท่งไทย</option><option value="th_gold_jewel">ทองรูปพรรณไทย</option></optgroup>
+        <optgroup label="เงินสด"><option value="cash_th">เงินสดไทย</option><option value="cash_us">เงินสด US</option></optgroup>
+        <optgroup label="อสังหาฯ"><option value="house">บ้าน</option><option value="condo">คอนโด</option><option value="land">ที่ดิน</option></optgroup>
+        <optgroup label="อื่นๆ"><option value="crypto">คริปโต</option><option value="other">อื่นๆ (กำหนดเอง)</option></optgroup>
+      </select>
+    </label>
+    <label id="wSymbol">สัญลักษณ์ (Yahoo)
+      <input id="fSymbol" autocapitalize="characters" spellcheck="false">
       <div id="searchResults" class="search-results"></div>
-      <small>หุ้นไทยลงท้าย .BK · เว้นว่างได้ถ้าเป็นเงินสดหรือกองทุนที่ใส่ราคาเอง</small>
     </label>
-    <label>ชื่อที่แสดง
-      <input id="fName" placeholder="ไม่ใส่ก็ได้">
+    <label>ชื่อ
+      <input id="fName">
     </label>
-    <div class="grid2">
-      <label>จำนวน
-        <input id="fQty" type="number" step="any" inputmode="decimal" required>
+    <div class="grid2 fit">
+      <label id="wQty"><span id="lQty">จำนวน</span>
+        <input id="fQty" type="number" step="any" inputmode="decimal">
       </label>
-      <label>ต้นทุนเฉลี่ย / หน่วย
-        <input id="fCost" type="number" step="any" inputmode="decimal" required>
+      <label id="wCost"><span id="lCost">ต้นทุน</span>
+        <input id="fCost" type="number" step="any" inputmode="decimal">
       </label>
     </div>
+    <div class="grid2 fit">
+      <label id="wManual"><span id="lManual">ราคาเอง</span>
+        <input id="fManual" type="number" step="any" inputmode="decimal">
+      </label>
+      <label id="wCurrency">สกุลเงิน
+        <select id="fCurrency">
+          <option value="">อัตโนมัติ</option>
+          <option>THB</option><option>USD</option><option>EUR</option><option>JPY</option>
+          <option>GBP</option><option>SGD</option><option>HKD</option><option>CNY</option>
+        </select>
+      </label>
+    </div>
+    <label id="wClass">หมวด (กำหนดเอง)
+      <input id="fClass" list="classList" placeholder="เช่น ตราสารหนี้">
+    </label>
     <div class="grid2">
-      <label>Asset class
-        <input id="fClass" list="classList" placeholder="เช่น หุ้นไทย">
+      <label>โบรกเกอร์ / ที่เก็บ
+        <input id="fBroker" list="brokerList" placeholder="เช่น Dime, KKP">
       </label>
       <label>Bucket
-        <input id="fBucket" list="bucketList" placeholder="เช่น ปันผล, เก็งกำไร">
+        <input id="fBucket" list="bucketList" placeholder="เช่น ปันผล, ระยะยาว">
       </label>
     </div>
     <datalist id="classList"></datalist>
     <datalist id="bucketList"></datalist>
-
-    <details id="manualBox">
-      <summary>ใส่ราคาเอง (กองทุนไทย / เงินสด / สินทรัพย์ที่ไม่มีใน Yahoo)</summary>
-      <div class="grid2">
-        <label>ราคาปัจจุบัน / หน่วย
-          <input id="fManual" type="number" step="any" inputmode="decimal" placeholder="ว่าง = ใช้ราคา Yahoo">
-        </label>
-        <label>สกุลเงิน
-          <select id="fCurrency">
-            <option value="">อัตโนมัติ</option>
-            <option>THB</option><option>USD</option><option>EUR</option><option>JPY</option>
-            <option>GBP</option><option>SGD</option><option>HKD</option><option>CNY</option>
-          </select>
-        </label>
-      </div>
-    </details>
+    <datalist id="brokerList"></datalist>
 
     <div id="formPreview" class="preview muted"></div>
 
