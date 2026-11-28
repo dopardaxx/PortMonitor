@@ -283,3 +283,6 @@ table.bd tbody tr:active td { background: var(--surface-2); }
 .banner p { margin: 4px 0 10px; color: var(--ink-2); }
 .steps { padding-left: 20px; margin: 0 0 12px; color: var(--ink-2); line-height: 1.7; }
 .steps a { color: var(--accent); }
+.manual-cta { grid-column: 1 / -1; display: block; margin-top: 8px; padding: 7px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; text-align: center;
+  color: var(--down); background: color-mix(in srgb, var(--down) 10%, transparent); }
+#wManual.hl input { outline: 2px solid var(--accent); outline-offset: -1px; }

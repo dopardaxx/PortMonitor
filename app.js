@@ -561,10 +561,12 @@ function renderHoldings(rows) {
     dayPct: (a, b) => (b.dayPct ?? -Infinity) - (a.dayPct ?? -Infinity),
     symbol: (a, b) => a.label.localeCompare(b.label),
   };
-  const sorted = [...rows].sort(sorters[sortBy] || sorters.value);
+  // items still waiting for a price go first, so they get noticed and fixed
+  const sorted = [...rows].sort((a, b) => (a.ok - b.ok) || (sorters[sortBy] || sorters.value)(a, b));
   const item = r => `
     <button type="button" class="item" data-id="${r.h.id}">
       <div class="sym">${esc(r.label)}<span class="tag">${esc(groupBy === 'type' ? r.broker : r.type)}</span>${r.h.broker && groupBy !== 'broker' && groupBy !== 'type' ? `<span class="tag">${esc(r.h.broker)}</span>` : ''}${r.manual && !(typeOf(r.h) && typeOf(r.h).kind === 'cash') ? '<span class="tag">ราคาเอง</span>' : ''}${!r.ok ? '<span class="tag warn">รอราคา</span>' : ''}</div>
+      ${!r.ok && !r.manual ? '<span class="manual-cta" data-manual="1">ดึงราคาไม่ได้ · แตะเพื่อใส่ราคาเอง</span>' : ''}
       <div class="val">${money(r.value)}</div>
       <div class="nm">${esc(r.name)}</div>
       <div class="pnl ${cls(r.pnl)}">${arrow(r.pnl)}${money(r.pnl, undefined, { signed: true })} (${pct(r.pnlPct)})</div>
@@ -643,7 +645,7 @@ function wireSwipe(item) {
   item.addEventListener('click', e => {
     if (mode === 'swipe') { e.preventDefault(); return; }
     if (openSwipe === item) { closeSwipe(); return; }
-    openSheet(item.dataset.id);
+    openSheet(item.dataset.id, { focusManual: !!e.target.closest('[data-manual]') });
   });
 }
 document.addEventListener('pointerdown', e => { if (openSwipe && !e.target.closest('.swipe')) closeSwipe(); });
@@ -709,7 +711,8 @@ function applyType(type, fresh) {
   } else if (fresh) $('#formPreview').textContent = '';
 }
 
-function openSheet(id) {
+const USD_TYPES = ['us_stock', 'us_gold', 'crypto', 'fx_fund'];
+function openSheet(id, opts = {}) {
   editingId = id || null;
   const h = id ? state.holdings.find(x => x.id === id) : null;
   const type = h ? guessType(h) : ($('#fType').dataset.last || 'th_stock');
@@ -729,7 +732,15 @@ function openSheet(id) {
   applyType(type, !h);
   if (h) $('#fCurrency').value = h.currency || '';
   if (h && h.symbol && quotes[h.symbol] && !isVirtual(h.symbol)) $('#formPreview').textContent = previewText(quotes[h.symbol]);
+  $('#wManual').classList.remove('hl');
   sheet.showModal();
+  if (h && opts.focusManual) {
+    // no quote yet: guess the currency so the typed price converts correctly
+    if (!h.currency && !quotes[h.symbol]) $('#fCurrency').value = USD_TYPES.includes(type) ? 'USD' : 'THB';
+    $('#formPreview').textContent = `ดึงราคา ${h.symbol || h.name} ไม่ได้ · ใส่ราคาปัจจุบันเองได้ (ถ้าวันหลังอยากให้ดึงอัตโนมัติ ลบตัวเลขในช่องนี้ออก)`;
+    $('#wManual').classList.add('hl');
+    setTimeout(() => { $('#fManual').scrollIntoView({ block: 'center' }); $('#fManual').focus(); }, 60);
+  }
 }
 function closeSheet() { sheet.close(); }
 $('#closeSheet').onclick = closeSheet;
