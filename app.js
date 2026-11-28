@@ -172,18 +172,10 @@ async function yahooJSON(url) {
 
 const YH = 'https://query1.finance.yahoo.com';
 
-async function fetchQuote(symbol) {
-  const url = `${YH}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
-  const data = await yahooJSON(url);
-  const r = data && data.chart && data.chart.result && data.chart.result[0];
-  if (!r || !r.meta) {
-    const msg = data && data.chart && data.chart.error && data.chart.error.description;
-    throw new Error(msg || 'ไม่พบสัญลักษณ์ ' + symbol);
-  }
-  const m = r.meta;
-  const price = m.regularMarketPrice;
-  const prev = m.chartPreviousClose ?? m.previousClose ?? price;
+function metaToQuote(m, symbol) {
+  const price = m && m.regularMarketPrice;
   if (typeof price !== 'number') throw new Error('ไม่มีราคา ' + symbol);
+  const prev = m.chartPreviousClose ?? m.previousClose ?? price;
   return {
     price, prev,
     currency: m.currency || 'USD',
@@ -193,6 +185,35 @@ async function fetchQuote(symbol) {
     time: (m.regularMarketTime || 0) * 1000,
     fetched: Date.now(),
   };
+}
+
+async function fetchQuote(symbol) {
+  const url = `${YH}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
+  const data = await yahooJSON(url);
+  const r = data && data.chart && data.chart.result && data.chart.result[0];
+  if (!r || !r.meta) {
+    const msg = data && data.chart && data.chart.error && data.chart.error.description;
+    throw new Error(msg || 'ไม่พบสัญลักษณ์ ' + symbol);
+  }
+  return metaToQuote(r.meta, symbol);
+}
+
+// many symbols in one request (spark), so public proxies don't rate-limit us
+async function fetchBatch(symbols) {
+  const out = {};
+  for (let i = 0; i < symbols.length; i += 20) {
+    const chunk = symbols.slice(i, i + 20);
+    try {
+      const url = `${YH}/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=1d&interval=1d`;
+      const data = await yahooJSON(url);
+      const list = (data && data.spark && data.spark.result) || [];
+      list.forEach(r => {
+        const m = r && r.response && r.response[0] && r.response[0].meta;
+        try { if (m) out[r.symbol] = metaToQuote(m, r.symbol); } catch { /* fall back per symbol */ }
+      });
+    } catch { /* fall back per symbol */ }
+  }
+  return out;
 }
 
 async function searchSymbols(q) {
@@ -269,6 +290,7 @@ function computeThaiGold() {
 let refreshing = false;
 let lastRefresh = 0;
 let lastError = '';
+let lastFailed = [];
 
 function holdingCurrency(h) {
   if (h.currency) return normCurrency(h.currency);
@@ -288,16 +310,22 @@ async function refresh(manual) {
   state.holdings.forEach(h => { if (h.symbol && !isVirtual(h.symbol) && h.manualPrice != null && !h.currency && !syms.includes(h.symbol)) syms.push(h.symbol); });
 
   let failed = [];
-  const res = await pool(syms, 4, fetchQuote);
-  res.forEach((r, i) => { if (r.ok) quotes[syms[i]] = r.value; else failed.push(syms[i]); });
+  const batch = await fetchBatch(syms);
+  Object.assign(quotes, batch);
+  const rest = syms.filter(x => !batch[x]);
+  const res = await pool(rest, 2, fetchQuote);
+  res.forEach((r, i) => { if (r.ok) quotes[rest[i]] = r.value; else failed.push(rest[i]); });
   computeThaiGold();
 
   // FX pairs to the base currency
   const base = state.settings.base;
   const curs = [...new Set(state.holdings.map(h => holdingCurrency(h).cur))].filter(c => c !== base);
   const fxSyms = curs.map(c => fxSymbol(c, base)).filter(x => !(quotes[x] && Date.now() - quotes[x].fetched < 5000));
-  const fxRes = await pool(fxSyms, 4, fetchQuote);
-  fxRes.forEach((r, i) => { if (r.ok) quotes[fxSyms[i]] = r.value; else failed.push(fxSyms[i]); });
+  const fxBatch = fxSyms.length ? await fetchBatch(fxSyms) : {};
+  Object.assign(quotes, fxBatch);
+  const fxRest = fxSyms.filter(x => !fxBatch[x]);
+  const fxRes = await pool(fxRest, 2, fetchQuote);
+  fxRes.forEach((r, i) => { if (r.ok) quotes[fxRest[i]] = r.value; else failed.push(fxRest[i]); });
 
   persistQuotes();
   refreshing = false;
@@ -305,6 +333,7 @@ async function refresh(manual) {
   const allFailed = syms.length + fxSyms.length > 0 && failed.length === syms.length + fxSyms.length;
   lastError = allFailed ? 'ดึงราคาไม่ได้' : (failed.length ? `ดึงไม่ได้ ${failed.length} ตัว` : '');
   setStatus(allFailed ? 'err' : 'live');
+  lastFailed = failed;
   if (manual && failed.length) toast(allFailed ? 'ดึงราคาไม่ได้ ลองตั้ง Proxy ในหน้าตั้งค่า' : 'ดึงราคาไม่ได้: ' + failed.join(', '));
   render();
 }
