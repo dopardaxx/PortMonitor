@@ -244,10 +244,10 @@ const TYPES = {
   house:         { label: 'บ้าน',             cls: 'อสังหาฯ',  kind: 'property' },
   condo:         { label: 'คอนโด',            cls: 'อสังหาฯ',  kind: 'property' },
   land:          { label: 'ที่ดิน',           cls: 'อสังหาฯ',  kind: 'property' },
-  crypto:        { label: 'คริปโต',           cls: 'คริปโต',   kind: 'market', ph: 'เช่น BTC-USD, ETH-USD' },
+  crypto:        { label: 'คริปโต',           cls: 'คริปโต',   kind: 'market', suffix: '-USD', def: 'BTC-USD', ph: 'เช่น BTC, ETH (ราคา USD) หรือ BTC-THB' },
   other:         { label: 'อื่นๆ',            cls: '',         kind: 'market', ph: 'สัญลักษณ์ Yahoo หรือเว้นว่างแล้วใส่ราคาเอง' },
 };
-const BROKERS = ['Dime', 'Webull', 'บัวหลวง', 'KKP', 'InnovestX'];
+const BROKERS = ['Dime', 'Webull', 'บัวหลวง', 'KKP', 'InnovestX', 'Bitkub', 'Binance Global', 'Binance TH', 'Muun', 'Wallet ส่วนตัว'];
 const typeOf = h => TYPES[h.type] || null;
 const isVirtual = s => /^THGOLD-/.test(s || '');
 
@@ -410,7 +410,7 @@ function money(v, cur = state.settings.base, opts = {}) {
 function num(v) {
   if (v == null || !isFinite(v)) return '—';
   const abs = Math.abs(v);
-  const d = abs >= 1000 ? 2 : abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  const d = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 8;
   return v.toLocaleString('th-TH', { maximumFractionDigits: d });
 }
 function pct(v, signed = true) {
@@ -629,7 +629,9 @@ const previewText = q => `ราคาล่าสุด ${num(q.price)} ${q.cur
 function withSuffix(sym) {
   const t = TYPES[$('#fType').value];
   sym = sym.trim().toUpperCase();
-  return sym && t && t.suffix && !sym.includes('.') && !sym.includes('=') ? sym + t.suffix : sym;
+  if (!sym || !t || !t.suffix || sym.includes('=')) return sym;
+  if (t.suffix === '.BK' ? sym.includes('.') : sym.includes('-')) return sym;
+  return sym + t.suffix;
 }
 
 let searchTimer = null, searchSeq = 0;

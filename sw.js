@@ -1,5 +1,5 @@
 // App-shell cache so the app opens instantly / offline. Price requests are never cached.
-const CACHE = 'portmonitor-v3';
+const CACHE = 'portmonitor-v4';
 const SHELL = ['./', 'index.html', 'style.css', 'secure.js', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
