@@ -8,7 +8,7 @@ const UI_KEY = 'portmonitor.ui.v1';
 
 const DEFAULT_STATE = {
   holdings: [],
-  settings: { base: 'THB', refreshSec: 30, proxy: '', autoLockMin: 5,
+  settings: { base: 'THB', refreshSec: 86400, sv: 2, proxy: '', autoLockMin: 5,
     gh: { repo: '', token: '', path: 'portfolio.enc.json' } },
   colors: { assetClass: {}, bucket: {} },
   updated: 0,
@@ -33,8 +33,13 @@ function adoptData(d) {
   state.settings = { ...DEFAULT_STATE.settings, ...(d.settings || {}), gh };
   state.colors = { ...structuredClone(DEFAULT_STATE.colors), ...(d.colors || {}) };
   state.updated = d.updated || 0;
+  // v2: default became "once a day"; move older installs that still had the old 30s default
+  if (!state.settings.sv) { if (state.settings.refreshSec === 30) state.settings.refreshSec = 86400; state.settings.sv = 2; }
+  // last prices are kept (encrypted, on this device only) so the app opens instantly without refetching
+  if (d.quotes && typeof d.quotes === 'object') Object.assign(quotes, d.quotes);
+  lastRefresh = d.lastRefresh || 0;
 }
-const vaultData = () => ({ holdings: state.holdings, settings: state.settings, colors: state.colors, updated: state.updated });
+const vaultData = () => ({ holdings: state.holdings, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
 // what goes to GitHub: never the token or repo settings
 const sharedData = () => ({
   holdings: state.holdings, colors: state.colors, updated: state.updated,
@@ -55,7 +60,7 @@ function persist() {
 
 // quotes are public market data, kept in memory only
 const quotes = {};
-const persistQuotes = () => {};
+const persistQuotes = () => saveLocal();
 
 // ---------- GitHub sync ----------
 let remoteSha = null, pushTimer = null, syncing = false;
@@ -327,9 +332,9 @@ async function refresh(manual) {
   const fxRes = await pool(fxRest, 2, fetchQuote);
   fxRes.forEach((r, i) => { if (r.ok) quotes[fxRest[i]] = r.value; else failed.push(fxRest[i]); });
 
-  persistQuotes();
   refreshing = false;
   lastRefresh = Date.now();
+  persistQuotes();
   const allFailed = syms.length + fxSyms.length > 0 && failed.length === syms.length + fxSyms.length;
   lastError = allFailed ? 'ดึงราคาไม่ได้' : (failed.length ? `ดึงไม่ได้ ${failed.length} ตัว` : '');
   setStatus(allFailed ? 'err' : 'live');
@@ -343,18 +348,27 @@ function setStatus(kind) {
   dot.className = 'dot ' + (kind === 'busy' ? 'busy' : kind === 'err' ? 'err' : 'live');
   if (kind === 'busy') txt.textContent = 'กำลังอัปเดต…';
   else if (kind === 'err') txt.textContent = lastError || 'ออฟไลน์';
-  else txt.textContent = (lastError ? lastError + ' · ' : '') + 'อัปเดต ' + new Date(lastRefresh).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  else txt.textContent = (lastError ? lastError + ' · ' : '') + (lastRefresh ? 'ราคา ' + whenText(lastRefresh) : 'กดเพื่อดึงราคา') + ' ↻';
+}
+function whenText(t) {
+  const d = new Date(t), now = new Date();
+  const time = d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) + ' ' + time;
 }
 
 let timer = null;
+// refresh only when prices are older than the chosen interval (default: once a day)
+const isStale = () => {
+  const s = Number(state.settings.refreshSec) || 0;
+  return s > 0 && Date.now() - lastRefresh >= s * 1000;
+};
 function schedule() {
   clearInterval(timer);
-  const s = Number(state.settings.refreshSec) || 0;
-  if (s > 0) timer = setInterval(() => { if (!document.hidden) refresh(false); }, s * 1000);
+  timer = setInterval(() => { if (!document.hidden && state.holdings.length && isStale()) refresh(false); }, 15000);
 }
 document.addEventListener('visibilitychange', () => {
-  const s = (Number(state.settings.refreshSec) || 60) * 1000;
-  if (!document.hidden && Date.now() - lastRefresh > s) refresh(false);
+  if (!document.hidden && Secure.isUnlocked() && state.holdings.length && isStale()) refresh(false);
 });
 
 // ---------- computation ----------
@@ -1007,7 +1021,10 @@ function startApp() {
   fillSettings();
   render();
   schedule();
-  if (state.holdings.length) refresh(false); else { lastError = ''; $('#statusText').textContent = 'พร้อม'; }
+  const missing = state.holdings.some(h => h.manualPrice == null && h.symbol && !quotes[h.symbol]);
+  if (state.holdings.length && (isStale() || missing)) refresh(false);
+  else if (state.holdings.length) setStatus('live');
+  else { lastError = ''; $('#statusText').textContent = 'พร้อม'; }
   if (ghOn()) pullNow(false);
 }
 
