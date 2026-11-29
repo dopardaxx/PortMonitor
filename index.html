@@ -89,6 +89,19 @@
       </div>
     </div>
 
+    <div class="card" id="historyCard">
+      <div class="card-head">
+        <h2>มูลค่าย้อนหลัง</h2>
+        <div class="seg" id="rangeSeg">
+          <button type="button" data-r="30">1ด</button>
+          <button type="button" data-r="90" class="on">3ด</button>
+          <button type="button" data-r="365">1ปี</button>
+          <button type="button" data-r="0">ทั้งหมด</button>
+        </div>
+      </div>
+      <div id="history"></div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <h2>สัดส่วนพอร์ต</h2>
@@ -349,6 +362,19 @@
         <button type="button" class="btn" id="shareNative">ส่งต่อ…</button>
       </div>
     </div>
+  </div>
+</dialog>
+
+<dialog id="targetSheet" class="sheet">
+  <div class="form share-form">
+    <div class="sheet-head">
+      <h2 id="targetTitle">เป้าสัดส่วน</h2>
+      <button type="button" class="icon-btn" id="targetClose" aria-label="ปิด">✕</button>
+    </div>
+    <p class="muted small">ใส่ % ที่อยากให้แต่ละกลุ่มเป็น (รวมกันควรได้ 100%) เว้นว่างได้ถ้าไม่สนใจกลุ่มนั้น แอปจะบอกว่าต้องซื้อเพิ่มหรือขายออกเท่าไรถึงจะตรงเป้า</p>
+    <div id="targetList"></div>
+    <div class="tgt-foot"><span id="targetSum" class="tgt-sum">รวม 0%</span><button type="button" class="btn ghost" id="targetClear">ล้างทั้งหมด</button></div>
+    <button type="button" class="btn" id="targetSave">บันทึก</button>
   </div>
 </dialog>
 

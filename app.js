@@ -11,6 +11,8 @@ const DEFAULT_STATE = {
   settings: { base: 'THB', refreshSec: 86400, sv: 2, proxy: '', autoLockMin: 5,
     gh: { repo: '', token: '', path: 'portfolio.enc.json' } },
   colors: { assetClass: {}, bucket: {} },
+  history: [],  // one snapshot per day: { d: 'YYYY-MM-DD', b: base, v: value, c: cost, p: { portId: [value, cost] } }
+  targets: {},  // target allocation %: { dim: { groupName: percent } }
   updated: 0,
 };
 const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value', port: 'all' };
@@ -37,6 +39,8 @@ function adoptData(d) {
   const gh = { ...DEFAULT_STATE.settings.gh, ...((d.settings && d.settings.gh) || {}) };
   state.settings = { ...DEFAULT_STATE.settings, ...(d.settings || {}), gh };
   state.colors = { ...structuredClone(DEFAULT_STATE.colors), ...(d.colors || {}) };
+  state.history = cleanHistory(d.history);
+  state.targets = cleanTargets(d.targets);
   state.updated = d.updated || 0;
   // v2: default became "once a day"; move older installs that still had the old 30s default
   if (!state.settings.sv) { if (state.settings.refreshSec === 30) state.settings.refreshSec = 86400; state.settings.sv = 2; }
@@ -44,10 +48,10 @@ function adoptData(d) {
   if (d.quotes && typeof d.quotes === 'object') Object.assign(quotes, d.quotes);
   lastRefresh = d.lastRefresh || 0;
 }
-const vaultData = () => ({ holdings: state.holdings, portfolios: state.portfolios, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
+const vaultData = () => ({ holdings: state.holdings, portfolios: state.portfolios, settings: state.settings, colors: state.colors, history: state.history, targets: state.targets, updated: state.updated, quotes, lastRefresh });
 // what goes to GitHub: never the token or repo settings
 const sharedData = () => ({
-  holdings: state.holdings, portfolios: state.portfolios, colors: state.colors, updated: state.updated,
+  holdings: state.holdings, portfolios: state.portfolios, colors: state.colors, history: state.history, targets: state.targets, updated: state.updated,
   settings: { base: state.settings.base, refreshSec: state.settings.refreshSec, proxy: state.settings.proxy },
 });
 
@@ -57,6 +61,34 @@ function fixPorts() {
   state.holdings.forEach(h => { if (!ids.has(h.portfolioId)) h.portfolioId = state.portfolios[0].id; });
   if (state.ui.port !== 'all' && !ids.has(state.ui.port)) state.ui.port = 'all';
 }
+// ---------- history & targets: validation / merge ----------
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const fin = v => typeof v === 'number' && isFinite(v);
+function cleanHistory(h) {
+  if (!Array.isArray(h)) return [];
+  const map = new Map();
+  h.forEach(x => {
+    if (!x || !DAY_RE.test(x.d) || !fin(x.v) || !fin(x.c)) return;
+    const p = {};
+    if (x.p && typeof x.p === 'object') Object.entries(x.p).forEach(([k, a]) => { if (Array.isArray(a) && fin(a[0]) && fin(a[1])) p[String(k).slice(0, 40)] = [a[0], a[1]]; });
+    map.set(x.d, { d: x.d, b: /^[A-Z]{3}$/.test(x.b) ? x.b : 'THB', v: x.v, c: x.c, p });
+  });
+  return [...map.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).slice(-3700);
+}
+// two devices may each record days the other missed: keep the union, newer copy wins for the same day
+const mergeHistory = (mine, theirs) => cleanHistory([...(theirs || []), ...(mine || [])]);
+function cleanTargets(t) {
+  const out = {};
+  if (!t || typeof t !== 'object') return out;
+  Object.entries(t).forEach(([dim, m]) => {
+    if (!m || typeof m !== 'object') return;
+    const o = {};
+    Object.entries(m).forEach(([k, v]) => { const n = Number(v); if (isFinite(n) && n > 0 && n <= 100) o[String(k).slice(0, 80)] = Math.round(n * 100) / 100; });
+    if (Object.keys(o).length) out[String(dim).slice(0, 20)] = o;
+  });
+  return out;
+}
+
 const portName = id => (state.portfolios.find(p => p.id === id) || {}).name || '';
 const multiPort = () => state.portfolios.length > 1;
 
@@ -118,8 +150,12 @@ async function pullNow(manual) {
         await Secure.changePassphrase(other, vaultData());
       }
     }
+    const merged = mergeHistory(state.history, data.history);
+    const gained = merged.length !== state.history.length;
+    state.history = merged;
     if ((data.updated || 0) > state.updated) {
       state.holdings = data.holdings || [];
+      if (data.targets) state.targets = cleanTargets(data.targets);
       if (Array.isArray(data.portfolios) && data.portfolios.length) state.portfolios = data.portfolios;
       fixPorts();
       state.colors = { ...state.colors, ...(data.colors || {}) };
@@ -128,9 +164,11 @@ async function pullNow(manual) {
       saveLocal(); fillSettings(); schedule(); render(); refresh(false);
       if (manual || state.holdings.length) toast('โหลดข้อมูลล่าสุดจาก GitHub แล้ว');
       setSync('ok');
-    } else if ((data.updated || 0) < state.updated) {
+    } else if ((data.updated || 0) < state.updated || merged.length !== cleanHistory(data.history).length) {
+      if (gained) { saveLocal(); render(); }
+      state.updated = Math.max(state.updated, (data.updated || 0) + 1);
       syncing = false; await pushNow(); return;
-    } else setSync('ok');
+    } else { if (gained) { saveLocal(); render(); } setSync('ok'); }
   } catch (e) { setSync('err', e.message); if (manual) toast(e.message); }
   syncing = false;
 }
@@ -397,8 +435,8 @@ function fxRate(cur) {
 }
 
 const visibleHoldings = () => state.ui.port === 'all' ? state.holdings : state.holdings.filter(h => h.portfolioId === state.ui.port);
-function computeRows() {
-  return visibleHoldings().map(h => {
+function computeRows(list = visibleHoldings()) {
+  return list.map(h => {
     const q = h.symbol ? quotes[h.symbol] : null;
     const { cur, factor } = holdingCurrency(h);
     const manual = h.manualPrice != null;
@@ -443,6 +481,28 @@ function groupRows(rows, dim) {
   return [...map.entries()].map(([name, rs]) => ({ name, rows: rs, ...totals(rs) }));
 }
 
+// ---------- daily snapshot ----------
+// Simple by design: whenever today's prices are in, today's total is (re)written. One point per day, nothing to set up.
+const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const r2 = v => Math.round(v * 100) / 100;
+function recordSnapshot() {
+  if (viewer || !lastRefresh || dayKey(lastRefresh) !== dayKey() || !state.holdings.length) return;
+  const rows = computeRows(state.holdings);
+  if (rows.some(r => !r.ok)) return; // a missing price would draw a fake drop
+  const p = {};
+  rows.forEach(r => { const a = p[r.h.portfolioId] || (p[r.h.portfolioId] = [0, 0]); a[0] += r.value; a[1] += r.cost; });
+  Object.keys(p).forEach(k => { p[k] = [r2(p[k][0]), r2(p[k][1])]; });
+  const t = totals(rows);
+  const snap = { d: dayKey(), b: state.settings.base, v: r2(t.value), c: r2(t.cost), p };
+  const h = state.history, last = h[h.length - 1];
+  if (last && last.d === snap.d) {
+    if (JSON.stringify(last) === JSON.stringify(snap)) return;
+    h[h.length - 1] = snap;
+  } else h.push(snap);
+  if (h.length > 3700) h.splice(0, h.length - 3700);
+  persist();
+}
+
 // categorical colors follow the entity: a category keeps its slot once assigned
 function colorFor(dim, name) {
   const m = state.colors[dim] || (state.colors[dim] = {});
@@ -483,6 +543,116 @@ function pct(v, signed = true) {
 const cls = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 const arrow = v => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');
 
+// ---------- history chart ----------
+const RANGES = { 30: '1 เดือน', 90: '3 เดือน', 365: '1 ปี', 0: 'ทั้งหมด' };
+const thDate = (d, long) => new Date(d + 'T00:00:00').toLocaleDateString('th-TH', long ? { day: 'numeric', month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' });
+function historySeries() {
+  const base = state.settings.base, port = state.ui.port, range = Number(state.ui.range ?? 90);
+  const from = range ? dayKey(Date.now() - range * 864e5) : '';
+  return state.history.filter(x => x.b === base && x.d >= from).map(x => {
+    const a = port === 'all' ? [x.v, x.c] : x.p[port];
+    return a ? { d: x.d, v: a[0], c: a[1] } : null;
+  }).filter(Boolean);
+}
+function renderHistory() {
+  const card = $('#historyCard');
+  card.hidden = !!viewer || (!state.holdings.length && !state.history.length);
+  if (card.hidden) return;
+  document.querySelectorAll('#rangeSeg button').forEach(b => b.classList.toggle('on', b.dataset.r === String(state.ui.range ?? 90)));
+  const pts = historySeries();
+  const el = $('#history');
+  if (pts.length < 2) {
+    el.innerHTML = `<div class="empty small-empty"><b>เริ่มเก็บแล้ว ${pts.length ? '(วันนี้ 1 จุด)' : ''}</b>
+      <p class="muted small">แอปจะจดมูลค่าพอร์ตให้เองวันละครั้งตอนดึงราคา ไม่ต้องทำอะไร เปิดแอปวันอื่นแล้วจะเริ่มเห็นกราฟ</p></div>`;
+    return;
+  }
+  const W = 600, H = 180, L = 4, R = 4, T = 10, B = 22;
+  const vals = pts.flatMap(p => [p.v, p.c]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.02 || 1; lo -= pad; hi += pad;
+  const t0 = Date.parse(pts[0].d), t1 = Date.parse(pts[pts.length - 1].d);
+  const X = d => L + (W - L - R) * (t1 === t0 ? 0.5 : (Date.parse(d) - t0) / (t1 - t0));
+  const Y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const line = k => pts.map((p, i) => (i ? 'L' : 'M') + X(p.d).toFixed(1) + ',' + Y(p[k]).toFixed(1)).join('');
+  const area = line('v') + `L${X(pts[pts.length - 1].d).toFixed(1)},${H - B}L${X(pts[0].d).toFixed(1)},${H - B}Z`;
+  const first = pts[0], last = pts[pts.length - 1];
+  const chg = last.v - first.v, chgPct = first.v ? chg / first.v : 0;
+  const added = last.c - first.c; // money put in (or taken out) during the range
+  const grid = [0.25, 0.5, 0.75].map(f => `<line x1="${L}" x2="${W - R}" y1="${(T + (H - T - B) * f).toFixed(1)}" y2="${(T + (H - T - B) * f).toFixed(1)}" class="hgrid"/>`).join('');
+  el.innerHTML = `
+    <div class="hist-sum">
+      <div><span class="muted small">${esc(RANGES[state.ui.range ?? 90] || '')} ที่ผ่านมา</span>
+        <div class="delta ${cls(chg)}">${arrow(chg)}${money(chg, undefined, { signed: true })}<span class="pct">${pct(chgPct)}</span></div></div>
+      <div class="muted small hist-note">${Math.abs(added) >= 1 ? `รวมเงินที่${added > 0 ? 'ใส่เพิ่ม' : 'ถอนออก'} ${money(Math.abs(added))}` : 'ไม่มีเงินเข้า/ออก'}</div>
+    </div>
+    <div class="hist-read muted small" id="histRead">แตะกราฟเพื่อดูแต่ละวัน</div>
+    <div class="hist-wrap">
+      <div class="hist-plot"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="hist" role="img" aria-label="กราฟมูลค่าพอร์ตย้อนหลัง ${pts.length} วัน">
+        ${grid}
+        <path d="${area}" class="harea"/>
+        <path d="${line('c')}" class="hcost" vector-effect="non-scaling-stroke"/>
+        <path d="${line('v')}" class="hval" vector-effect="non-scaling-stroke"/>
+        <line id="histX" class="hcross" x1="0" x2="0" y1="${T}" y2="${H - B}" vector-effect="non-scaling-stroke" visibility="hidden"/>
+      </svg>
+      <span class="hdot" id="histDot" hidden></span></div>
+      <div class="hist-axis muted small"><span>${thDate(first.d, true)}</span><span>${thDate(last.d, true)}</span></div>
+    </div>
+    <div class="legend small"><span><i class="lg-val"></i>มูลค่า</span><span><i class="lg-cost"></i>ต้นทุน</span><span class="muted">${pts.length} วันที่บันทึก</span></div>`;
+  const svg = el.querySelector('svg'), cross = $('#histX'), dot = $('#histDot'), read = $('#histRead');
+  const pick = e => {
+    const b = svg.getBoundingClientRect();
+    const x = (e.clientX - b.left) / b.width * W;
+    let best = 0;
+    pts.forEach((p, i) => { if (Math.abs(X(p.d) - x) < Math.abs(X(pts[best].d) - x)) best = i; });
+    const p = pts[best], px = X(p.d);
+    cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible');
+    dot.hidden = false;
+    dot.style.left = (px / W * 100) + '%';
+    dot.style.top = (Y(p.v) / H * 100) + '%';
+    const pnl = p.v - p.c;
+    read.innerHTML = `<b>${thDate(p.d, true)}</b> · ${money(p.v)} · <span class="${cls(pnl)}">กำไร/ขาดทุน ${money(pnl, undefined, { signed: true })}</span>`;
+  };
+  svg.addEventListener('pointermove', pick);
+  svg.addEventListener('pointerdown', pick);
+  svg.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); dot.hidden = true; read.textContent = 'แตะกราฟเพื่อดูแต่ละวัน'; });
+}
+
+// ---------- target allocation ----------
+const targetsFor = dim => state.targets[dim] || {};
+function openTargets() {
+  const dim = DIM_LABEL[state.ui.dim] ? state.ui.dim : 'assetClass';
+  const groups = groupRows(computeRows(), dim).sort((a, b) => b.value - a.value);
+  const total = groups.reduce((a, g) => a + Math.max(g.value, 0), 0) || 1;
+  const cur = targetsFor(dim);
+  const names = [...groups.map(g => g.name), ...Object.keys(cur).filter(n => !groups.some(g => g.name === n))];
+  $('#targetTitle').textContent = 'เป้าสัดส่วนตาม' + DIM_LABEL[dim];
+  $('#targetList').innerHTML = names.map((n, i) => {
+    const g = groups.find(x => x.name === n);
+    return `<label class="tgt-row"><span class="sw" style="background:${colorFor(dim, n)}"></span>
+      <span class="tgt-name">${esc(n)}<span class="sub">ตอนนี้ ${g ? pct(g.value / total, false) : '0.00%'}</span></span>
+      <span class="tgt-in"><input type="number" inputmode="decimal" min="0" max="100" step="0.5" data-n="${i}" value="${cur[n] ?? ''}" placeholder="—">%</span></label>`;
+  }).join('');
+  const inputs = [...$('#targetList').querySelectorAll('input')];
+  const upd = () => {
+    const s = inputs.reduce((a, x) => a + (Number(x.value) || 0), 0);
+    $('#targetSum').textContent = `รวม ${Math.round(s * 100) / 100}%`;
+    $('#targetSum').className = 'tgt-sum ' + (Math.abs(s - 100) < 0.01 ? 'up' : s ? 'down' : 'muted');
+  };
+  inputs.forEach(x => x.oninput = upd);
+  upd();
+  $('#targetSave').onclick = () => {
+    const o = {};
+    inputs.forEach(x => { const v = Number(x.value); if (v > 0) o[names[+x.dataset.n]] = v; });
+    const s = Object.values(o).reduce((a, v) => a + v, 0);
+    if (s && Math.abs(s - 100) > 0.01 && !confirm(`ผลรวมเป็น ${Math.round(s * 100) / 100}% ไม่ใช่ 100% บันทึกไว้ก่อนไหม?`)) return;
+    state.targets = cleanTargets({ ...state.targets, [dim]: o });
+    persist(); render(); $('#targetSheet').close();
+    toast(s ? 'บันทึกเป้าแล้ว' : 'ล้างเป้าแล้ว');
+  };
+  $('#targetClear').onclick = () => { inputs.forEach(x => { x.value = ''; }); upd(); };
+  $('#targetSheet').showModal();
+}
+
 // ---------- rendering ----------
 const DIM_LABEL = { assetClass: 'หมวด', type: 'ประเภท', bucket: 'Bucket', broker: 'โบรก', port: 'พอร์ต' };
 function render() {
@@ -493,8 +663,10 @@ function render() {
   if (!showPortDim && state.ui.dim === 'port') state.ui.dim = 'assetClass';
   if (!showPortDim && state.ui.groupBy === 'port') { state.ui.groupBy = 'none'; $('#groupBy').value = 'none'; }
   document.querySelectorAll('#breakdownSeg button').forEach(x => x.classList.toggle('on', x.dataset.dim === state.ui.dim));
+  recordSnapshot();
   const rows = computeRows();
   renderOverview(rows);
+  renderHistory();
   renderHoldings(rows);
   renderDatalists();
 }
@@ -530,16 +702,46 @@ function renderOverview(rows) {
   const total = groups.reduce((a, g) => a + Math.max(g.value, 0), 0) || 1;
   const bar = groups.filter(g => g.value > 0).map((g, i) =>
     `<span data-i="${i}" style="flex:${g.value / total};background:${colorFor(dim, g.name)}" aria-label="${esc(g.name)} ${pct(g.value / total, false)}"></span>`).join('');
+  const tg = viewer ? {} : targetsFor(dim);
+  const hasT = Object.keys(tg).length > 0;
+  const tSum = Object.values(tg).reduce((a, v) => a + v, 0);
+  // groups without a target (e.g. a house) are left out: targets split only the money in targeted groups
+  const tBase = groups.filter(g => tg[g.name]).reduce((a, g) => a + Math.max(g.value, 0), 0);
+  const skipped = groups.filter(g => !tg[g.name] && g.value > 0).map(g => g.name);
+  const gap = g => { const t = tg[g.name] || 0; const v = Math.max(g.value || 0, 0); return { t, dp: (tBase ? v / tBase : 0) - t / 100, amt: tBase * t / 100 - v }; };
+  const tCell = g => {
+    if (!hasT) return '';
+    if (!tg[g.name]) return ' · ไม่ตั้งเป้า';
+    const { t, dp } = gap(g);
+    const off = Math.abs(dp) >= 0.02 ? (dp > 0 ? 'down' : 'up') : 'muted';
+    // with untargeted groups left out, show the share among targeted groups so it compares 1:1 with the target
+    const now = skipped.length ? `${((dp + t / 100) * 100).toFixed(1)}% ` : '';
+    return ` · เป้า ${t}% <b class="${off}">(${now}${dp > 0 ? '+' : ''}${(dp * 100).toFixed(1)})</b>`;
+  };
   const body = groups.map((g, i) => `
     <tr data-i="${i}">
       <td><span class="sw" style="background:${colorFor(dim, g.name)}"></span><span class="cat">${esc(g.name)}</span>
-        <span class="sub" style="margin-left:18px">${pct(g.value / total, false)} · ${g.rows.length} รายการ${g.missing ? ` · รอราคา ${g.missing}` : ''}</span></td>
+        <span class="sub" style="margin-left:18px"><b class="pct-now">${pct(g.value / total, false)}</b>${tCell(g)} · ${g.rows.length} รายการ${g.missing ? ` · รอราคา ${g.missing}` : ''}</span></td>
       <td>${money(g.value)}</td>
       <td class="${cls(g.pnl)}">${money(g.pnl, undefined, { signed: true })}<span class="sub ${cls(g.pnl)}">${pct(g.pnlPct)}</span></td>
     </tr>`).join('');
-  bd.innerHTML = `<div class="sbar" role="img" aria-label="สัดส่วนตาม ${DIM_LABEL[dim]}">${bar}</div>
+  // names with a target but nothing held yet still show in the target bar
+  const tNames = [...groups.map(g => g.name), ...Object.keys(tg).filter(n => !groups.some(g => g.name === n))];
+  const tBar = hasT ? `<div class="bar-lbl muted small">เป้า</div><div class="sbar tbar" role="img" aria-label="เป้าสัดส่วน">${tNames.filter(n => tg[n]).map(n =>
+    `<span style="flex:${tg[n]};background:${colorFor(dim, n)}" title="${esc(n)} ${tg[n]}%"></span>`).join('')}</div>` : '';
+  const moves = hasT ? groups.filter(g => tg[g.name]).map(g => ({ g, ...gap(g) })).concat(Object.keys(tg).filter(n => !groups.some(g => g.name === n)).map(n => ({ g: { name: n }, ...gap({ name: n, value: 0 }) })))
+    .filter(m => Math.abs(m.dp) >= 0.005).sort((a, b) => Math.abs(b.amt) - Math.abs(a.amt)) : [];
+  const rebal = hasT ? `<div class="rebal">
+      <div class="rebal-head"><b>ปรับให้ตรงเป้า</b><span class="muted small">${Math.abs(tSum - 100) > 0.01 ? `เป้ารวม ${Math.round(tSum * 100) / 100}% (ควรเป็น 100%)` : 'คิดจากมูลค่าวันนี้'}</span></div>
+      ${skipped.length ? `<p class="muted small">ไม่รวม ${skipped.map(esc).join(', ')} เพราะไม่ได้ตั้งเป้า · ในวงเล็บคือสัดส่วนเมื่อนับเฉพาะกลุ่มที่ตั้งเป้า และห่างจากเป้ากี่จุด</p>` : ''}
+      ${moves.length ? moves.map(m => `<div class="mover"><span><span class="sw" style="background:${colorFor(dim, m.g.name)}"></span>${esc(m.g.name)}</span>
+        <span>${m.amt > 0 ? 'ซื้อเพิ่ม' : 'ขายออก'} <b>${money(Math.abs(m.amt), undefined, { digits: 0 })}</b></span></div>`).join('') : '<p class="muted small">สัดส่วนตรงเป้าแล้ว (ห่างไม่ถึง 0.5%) 👍</p>'}
+    </div>` : '';
+  const tBtn = viewer ? '' : `<button type="button" class="btn ghost tgt-btn" id="targetBtn">${hasT ? 'แก้เป้าสัดส่วน %' : 'ตั้งเป้าสัดส่วน %'}</button>`;
+  bd.innerHTML = `${hasT ? '<div class="bar-lbl muted small">ตอนนี้</div>' : ''}<div class="sbar" role="img" aria-label="สัดส่วนตาม ${DIM_LABEL[dim]}">${bar}</div>${tBar}
     <table class="bd"><thead><tr><th>${DIM_LABEL[dim]} · สัดส่วน</th><th>มูลค่า</th><th>P&amp;L</th></tr></thead><tbody>${body}</tbody></table>
-    ${t.missing ? `<p class="muted small">* ยังไม่มีราคา ${t.missing} รายการ จึงยังไม่รวมในยอด</p>` : ''}`;
+    ${t.missing ? `<p class="muted small">* ยังไม่มีราคา ${t.missing} รายการ จึงยังไม่รวมในยอด</p>` : ''}${rebal}${tBtn}`;
+  if (!viewer) $('#targetBtn').onclick = openTargets;
   wireBarHover(bd, groups, total);
   bd.querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => {
     const g = groups[+tr.dataset.i];
@@ -561,7 +763,7 @@ function renderOverview(rows) {
 function wireBarHover(root, groups, total) {
   const tip = $('#tip');
   const rowsEls = root.querySelectorAll('tbody tr');
-  const segs = root.querySelectorAll('.sbar span');
+  const segs = root.querySelectorAll('.sbar:not(.tbar) span');
   const show = (i, x, y) => {
     const g = groups[i];
     tip.textContent = [g.name, pct(g.value / total, false), money(g.value)].filter(Boolean).join(' · ');
@@ -1025,7 +1227,7 @@ $('#pkOff').onclick = () => { Passkey.disable(); fillPasskey(); toast('ปิด
 $('#saveLock').onclick = () => { state.settings.autoLockMin = Number($('#setLock').value); saveLocal(); toast('บันทึกแล้ว'); };
 $('#exportBtn').onclick = () => {
   if (!confirm('ไฟล์ Export จะไม่ได้เข้ารหัส (ไม่มี Token) เก็บไฟล์ไว้ในที่ปลอดภัยนะ ดำเนินการต่อ?')) return;
-  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), portfolios: state.portfolios, holdings: state.holdings, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), portfolios: state.portfolios, holdings: state.holdings, history: state.history, targets: state.targets, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `portmonitor-${new Date().toISOString().slice(0, 10)}.json`;
@@ -1044,6 +1246,8 @@ $('#importFile').onchange = async e => {
       state.portfolios = data.portfolios.filter(p => p && p.id).map(p => ({ id: String(p.id).slice(0, 40), name: String(p.name || 'พอร์ต').slice(0, 40) }));
     }
     fixPorts();
+    if (Array.isArray(data.history)) state.history = mergeHistory(state.history, data.history);
+    if (data.targets) state.targets = cleanTargets(data.targets);
     if (data.settings) {
       if (data.settings.base) state.settings.base = String(data.settings.base);
       if (data.settings.refreshSec != null) state.settings.refreshSec = Number(data.settings.refreshSec) || 0;
@@ -1123,6 +1327,8 @@ $('#sortBy').value = state.ui.sortBy;
 $('#groupBy').onchange = e => { state.ui.groupBy = e.target.value; persistUI(); render(); };
 $('#sortBy').onchange = e => { state.ui.sortBy = e.target.value; persistUI(); render(); };
 $('#fab').onclick = () => openSheet();
+document.querySelectorAll('#rangeSeg button').forEach(b => b.onclick = () => { state.ui.range = Number(b.dataset.r); persistUI(); renderHistory(); });
+$('#targetClose').onclick = () => $('#targetSheet').close();
 $('#refreshBtn').onclick = () => refresh(true);
 
 let toastTimer;
