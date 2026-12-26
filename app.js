@@ -607,6 +607,18 @@ function renderHoldings(rows) {
   };
   // items still waiting for a price go first, so they get noticed and fixed
   const hTotal = rows.reduce((a, r) => a + (r.ok ? Math.max(r.value, 0) : 0), 0) || 1;
+  // combined position for assets held in several lots (any asset type)
+  const lotsBy = {};
+  rows.forEach(r => (lotsBy[lotKey(r.h)] = lotsBy[lotKey(r.h)] || []).push(r));
+  const avgLine = r => {
+    const lots = lotsBy[lotKey(r.h)], k = typeOf(r.h) ? typeOf(r.h).kind : 'market';
+    if (groupBy === 'sym' || lots.length < 2 || k === 'property' || k === 'cash') return '';
+    const { qty, avg } = avgCost(lots.map(x => x.h));
+    const value = lots.reduce((a, x) => a + (x.value || 0), 0), cost = lots.reduce((a, x) => a + (x.cost || 0), 0);
+    const p = cost ? (value - cost) / Math.abs(cost) : null;
+    const held = viewer && viewer.hide ? '' : ` · รวม ${num(qty)}${k === 'thgold' ? ' บาท' : ''}`;
+    return `<div class="avg-line">เฉลี่ยรวม ${lots.length} รายการ: ทุน <b>${money(avg, r.cur, { price: true })}</b>${held} · <span class="${cls(p)}">${pct(p)}</span></div>`;
+  };
   const sorted = [...rows].sort((a, b) => (a.ok - b.ok) || (sorters[sortBy] || sorters.value)(a, b));
   const item = r => `
     <button type="button" class="item" data-id="${r.h.id}">
@@ -617,6 +629,7 @@ function renderHoldings(rows) {
       <div class="pnl ${cls(r.pnl)}">${arrow(r.pnl)}${money(r.pnl, undefined, { signed: true })} (${pct(r.pnlPct)})</div>
       <div class="meta"><span>${metaText(r)}</span>
         <span class="${cls(r.dayPct)}">${r.manual ? '' : 'วันนี้ ' + pct(r.dayPct)}</span></div>
+      ${avgLine(r)}
     </button>`;
 
   if (groupBy === 'none') {
