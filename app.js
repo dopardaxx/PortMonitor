@@ -396,6 +396,12 @@ function fxRate(cur) {
   return q ? q.price : null;
 }
 
+// lots of the same asset (same symbol, or same name when priced by hand) are one "position"
+const lotKey = h => h.symbol ? 's:' + h.symbol : 'n:' + (h.name || '').trim().toLowerCase();
+function avgCost(lots) {
+  const qty = lots.reduce((a, h) => a + h.qty, 0);
+  return { qty, avg: qty ? lots.reduce((a, h) => a + h.qty * h.cost, 0) / qty : null };
+}
 const visibleHoldings = () => state.ui.port === 'all' ? state.holdings : state.holdings.filter(h => h.portfolioId === state.ui.port);
 function computeRows() {
   return visibleHoldings().map(h => {
@@ -420,6 +426,7 @@ function computeRows() {
       type: typeOf(h) ? typeOf(h).label : (h.assetClass || 'ไม่ระบุ'),
       bucket: h.bucket || 'ไม่ระบุ',
       port: portName(h.portfolioId) || 'พอร์ต',
+      get sym() { return this.label; },
       broker: h.broker || 'ถือเอง / ไม่ระบุ',
     };
   });
@@ -612,9 +619,21 @@ function renderHoldings(rows) {
     el.innerHTML = `<div class="list">${sorted.map(item).join('')}</div>`;
   } else {
     const groups = groupRows(sorted, groupBy).sort((a, b) => b.value - a.value);
+    const posLine = g => {
+      if (groupBy !== 'sym') return '';
+      const r0 = g.rows[0], k = typeOf(r0.h) ? typeOf(r0.h).kind : 'market';
+      if (k === 'property') return '';
+      const { qty, avg } = avgCost(g.rows.map(r => r.h));
+      const unit = k === 'thgold' ? ' บาท' : '';
+      const parts = [];
+      if (!(viewer && viewer.hide)) parts.push(`รวม ${num(qty)}${unit}`);
+      if (k !== 'cash') parts.push(`ต้นทุนเฉลี่ย <b>${money(avg, r0.cur, { price: true })}</b>`, `ราคา ${r0.price != null ? money(r0.price, r0.cur, { price: true }) : '—'}`);
+      const pnl = viewer && viewer.hide ? '' : ` · <span class="${cls(g.pnl)}">${money(g.pnl, undefined, { signed: true })}</span>`;
+      return `<div class="pos-line">${parts.join(' · ')}${g.rows.length > 1 ? ` · ${g.rows.length} รายการ` : ''}${pnl}</div>`;
+    };
     el.innerHTML = groups.map(g => `
-      <div class="group-head" data-name="${esc(g.name)}"><span><span class="sw" style="background:${colorFor(groupBy, g.name)}"></span><b>${esc(g.name)}</b></span>
-        <span>${viewer && viewer.hide ? pct(g.value / hTotal, false) : money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span></div>
+      <div class="group-head${groupBy === 'sym' ? ' pos' : ''}" data-name="${esc(g.name)}"><span>${groupBy === 'sym' ? '' : `<span class="sw" style="background:${colorFor(groupBy, g.name)}"></span>`}<b>${esc(g.name)}</b></span>
+        <span>${viewer && viewer.hide ? pct(g.value / hTotal, false) : money(g.value)} · <span class="${cls(g.pnl)}">${pct(g.pnlPct)}</span></span>${posLine(g)}</div>
       <div class="list">${g.rows.map(item).join('')}</div>`).join('');
   }
   if (!viewer) el.querySelectorAll('.item').forEach(wireSwipe);
@@ -772,6 +791,13 @@ function openSheet(id, opts = {}) {
   applyType(type, !h);
   if (h) $('#fCurrency').value = h.currency || '';
   if (h && h.symbol && quotes[h.symbol] && !isVirtual(h.symbol)) $('#formPreview').textContent = previewText(quotes[h.symbol]);
+  if (h) {
+    const lots = state.holdings.filter(x => lotKey(x) === lotKey(h));
+    if (lots.length > 1) {
+      const { qty, avg } = avgCost(lots), cur = holdingCurrency(h).cur;
+      $('#formPreview').textContent += (($('#formPreview').textContent ? ' · ' : '') + `ถือรวม ${lots.length} รายการ ${num(qty)} · ต้นทุนเฉลี่ยรวม ${money(avg, cur, { price: true })}`);
+    }
+  }
   $('#wManual').classList.remove('hl');
   sheet.showModal();
   if (h && opts.focusManual) {
