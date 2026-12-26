@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://*.workers.dev; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Price Watch</title>
+<meta name="description" content="ติดตามราคาหุ้นที่สนใจ และแจ้งเตือนเมื่อถึงเป้า">
+<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f4f5" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PriceWatch">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="watch.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Price Watch</div>
+  <div class="top-actions">
+    <span id="syncBadge" class="sync" hidden aria-label="สถานะซิงก์">☁</span>
+    <button id="refreshBtn" class="status" type="button" aria-label="ดึงราคาใหม่"><span id="statusDot" class="dot"></span><span id="statusText">—</span></button>
+    <button id="lockBtn" class="icon-btn" type="button" aria-label="ล็อก">🔒</button>
+  </div>
+</header>
+
+<div id="lock" class="lock" hidden>
+  <form id="lockForm" class="lock-card form" autocomplete="on">
+    <img src="icons/icon.svg" alt="" width="56" height="56">
+    <h2 id="lockTitle">ปลดล็อก</h2>
+    <p id="lockMsg" class="muted small"></p>
+    <button type="button" class="btn pk" id="lockPasskey" hidden>🔓 ปลดล็อกด้วยลายนิ้วมือ / ใบหน้า</button>
+    <input type="text" name="username" value="Price Watch" autocomplete="username" readonly tabindex="-1" aria-hidden="true" class="sr-only">
+    <label>รหัสผ่าน <input id="lockPass" name="password" type="password" required></label>
+    <label id="lockPass2Wrap" hidden>ยืนยันรหัสผ่าน <input id="lockPass2" type="password" autocomplete="new-password"></label>
+    <p id="lockErr" class="err small" role="alert"></p>
+    <button type="submit" class="btn" id="lockSubmit">ปลดล็อก</button>
+    <button type="button" class="link" id="lockReset" hidden>ลืมรหัสผ่าน? ล้างข้อมูลในเครื่องนี้</button>
+  </form>
+</div>
+
+<main>
+  <section id="view-list" class="view active" aria-label="รายการติดตาม">
+    <div id="setupCard" class="card banner" hidden>
+      <b>ยังไม่ได้ตั้งตัวดึงราคา</b>
+      <p class="small">ใส่ URL ตัวดึงราคา (.workers.dev) เดิมของ Port Monitor ได้เลย ดูราคาได้ทันที ส่วนแจ้งเตือนตอนปิดแอปต้องตั้งเพิ่มอีกครั้งเดียว</p>
+      <button type="button" class="btn" id="setupBtn">ไปตั้งค่า</button>
+    </div>
+    <div id="remind" class="card remind" hidden></div>
+    <nav id="filters" class="portbar" aria-label="กรอง"></nav>
+    <div id="rows"></div>
+    <p class="muted center small">ราคาจาก Yahoo Finance บางตลาดดีเลย์ 15–20 นาที · ใช้ประกอบการตัดสินใจ</p>
+  </section>
+
+  <section id="view-settings" class="view" aria-label="ตั้งค่า">
+    <div class="card form">
+      <h2>ตัวดึงราคาและแจ้งเตือน</h2>
+      <label>URL ตัวดึงราคา <input id="setUrl" type="url" inputmode="url" placeholder="https://xxx.yyy.workers.dev" autocomplete="off" spellcheck="false"></label>
+      <button type="button" class="btn" id="saveUrl">บันทึกและทดสอบ</button>
+      <p class="small muted" id="urlMsg" role="status"></p>
+      <details id="pushSetup">
+        <summary>วิธีตั้งแจ้งเตือนตอนปิดแอป (ทำครั้งเดียว ฟรี)</summary>
+        <p class="small muted">ใช้ worker ตัวใหม่ ไม่ต้องแตะตัวเดิมของ Port Monitor</p>
+        <ol class="steps">
+          <li><button type="button" class="btn ghost small-btn" id="copyWorker">คัดลอกโค้ด worker</button></li>
+          <li>เปิด dash.cloudflare.com → <b>Workers &amp; Pages</b> → Create → Start with Hello World → ตั้งชื่อ เช่น <code>price-watch</code> → Deploy → <b>Edit code</b> → วางโค้ดแทนทั้งหมด → Deploy</li>
+          <li>เมนู <b>Storage &amp; Databases → KV</b> → Create ตั้งชื่ออะไรก็ได้ แล้วกลับมาที่ worker → <b>Bindings</b> → Add → KV namespace → Variable name ใส่ <code>DB</code></li>
+          <li>worker → <b>Settings → Variables and Secrets</b> → Add → เลือก <b>Secret</b> → ชื่อ <code>ACCESS_KEY</code> → ค่า <button type="button" class="btn ghost small-btn" id="copyKey">คัดลอกกุญแจ</button></li>
+          <li>worker → <b>Settings → Triggers</b> → Add → Cron → <code>0 */2 * * *</code> (ทุก 2 ชั่วโมง)</li>
+          <li>เอา URL ของ worker ใหม่มาใส่ช่องด้านบน → บันทึก → กด <b>เปิดแจ้งเตือน</b></li>
+        </ol>
+        <p class="small muted">iPhone ต้องกด แชร์ → เพิ่มไปยังหน้าจอโฮม แล้วเปิดจากไอคอนก่อน จึงเปิดแจ้งเตือนได้</p>
+      </details>
+      <div class="row"><button type="button" class="btn" id="pushOn">เปิดแจ้งเตือน</button><button type="button" class="btn ghost" id="pushTest">ส่งทดสอบ</button></div>
+      <p class="small muted" id="pushMsg" role="status"></p>
+      <label class="check"><input type="checkbox" id="setNotes"> ใส่ "ต้องดูอะไร" ในข้อความแจ้งเตือน (ข้อความนี้จะถูกเก็บบน Cloudflare ของคุณแบบไม่เข้ารหัส)</label>
+    </div>
+
+    <div class="card form">
+      <h2>Deep dive</h2>
+      <label>ลิงก์ Project หรือแชท deep dive หลัก <input id="setDive" type="url" inputmode="url" placeholder="https://claude.ai/project/..." autocomplete="off"><small>ใช้กับหุ้นที่ไม่ได้ใส่ลิงก์เฉพาะตัว</small></label>
+      <label>เตือนให้เช็ก thesis ใหม่ถ้าเกิน (วัน) <input id="setDays" type="number" inputmode="numeric" min="1" max="730"></label>
+      <button type="button" class="btn" id="saveDive">บันทึก</button>
+    </div>
+
+    <div class="card form">
+      <h2>ซิงก์กับ GitHub</h2>
+      <p class="small muted">ใช้ repo และ Token เดิมของ Port Monitor ได้ เก็บคนละไฟล์ (<code>watchlist.enc.json</code>) เข้ารหัสก่อนส่ง</p>
+      <label>Repo <input id="ghRepo" placeholder="ชื่อคุณ/portmonitor-data" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>Token <input id="ghToken" type="password" autocomplete="off"></label>
+      <button type="button" class="btn" id="ghSave">เชื่อมต่อ &amp; ซิงก์</button>
+      <p class="small muted" id="syncText" role="status"></p>
+    </div>
+
+    <div class="card form">
+      <h2>ความปลอดภัยและข้อมูล</h2>
+      <button type="button" class="btn ghost" id="pkBtn">เปิดปลดล็อกด้วยลายนิ้วมือ / ใบหน้า</button>
+      <label>ล็อกเองเมื่อออกจากแอปเกิน (นาที, 0 = ไม่ล็อก) <input id="setLock" type="number" inputmode="numeric" min="0" max="1440"></label>
+      <button type="button" class="btn ghost" id="exportBtn">Export สำรองข้อมูล (JSON ไม่เข้ารหัส)</button>
+      <p class="small muted">นำกลับเข้ามาได้ที่ปุ่ม "นำเข้า"</p>
+    </div>
+  </section>
+</main>
+
+<button type="button" class="fab" id="addBtn" aria-label="เพิ่มตัวที่ติดตาม">+</button>
+<nav class="tabbar" aria-label="เมนู">
+  <button type="button" data-view="list" class="on"><span class="ti">◎</span>ติดตาม</button>
+  <button type="button" id="importBtn"><span class="ti">⇩</span>นำเข้า</button>
+  <button type="button" data-view="settings"><span class="ti">⚙</span>ตั้งค่า</button>
+</nav>
+
+<dialog id="detail" class="sheet"><div class="pad" id="detailBody"></div></dialog>
+
+<dialog id="edit" class="sheet">
+  <form id="editForm" method="dialog" class="form" autocomplete="off" novalidate>
+    <div class="sheet-head"><h2 id="editTitle">เพิ่มตัวที่ติดตาม</h2><button type="button" class="icon-btn" data-close aria-label="ปิด">✕</button></div>
+    <label>ประเภทสินทรัพย์ <select id="fType"></select></label>
+    <label id="wSymbol">สัญลักษณ์ <input id="fSymbol" autocapitalize="characters" spellcheck="false"><span id="results" class="search-results"></span></label>
+    <label>ชื่อ <input id="fName"></label>
+    <div class="grid2"><label>สกุลเงิน <input id="fCur" maxlength="3" placeholder="อัตโนมัติ" autocapitalize="characters"></label>
+    <label>ราคาเอง <input id="fManual" inputmode="decimal" placeholder="เว้นว่าง = ดึงเอง"></label></div>
+    <h2>Valuation จาก deep dive</h2>
+    <div class="grid2"><label>Bear <input id="fBear" inputmode="decimal"></label><label>Base <input id="fBase" inputmode="decimal"></label>
+    <label>Bull <input id="fBull" inputmode="decimal"></label><label>MOS ที่ต้องการ (%) <input id="fMos" inputmode="decimal" placeholder="เช่น 25"></label></div>
+    <label>Thesis สั้นๆ <textarea id="fThesis" rows="3"></textarea></label>
+    <label>ลิงก์ deep dive ของตัวนี้ <input id="fUrl" type="url" inputmode="url" placeholder="https://claude.ai/chat/..."></label>
+    <h2>Trigger</h2>
+    <div id="tforms"></div>
+    <div class="row"><button type="button" class="btn ghost" id="addT">+ เพิ่ม trigger</button><button type="button" class="btn ghost" id="autoT">เติมจาก valuation</button></div>
+    <p id="editErr" class="err small" role="alert"></p>
+    <button type="submit" class="btn">บันทึก</button>
+    <button type="button" class="btn ghost danger" id="delBtn">ลบตัวนี้</button>
+  </form>
+</dialog>
+
+<dialog id="imp" class="sheet">
+  <div class="pad form">
+    <div class="sheet-head"><h2>นำเข้า</h2><button type="button" class="icon-btn" data-close aria-label="ปิด">✕</button></div>
+    <label class="btn file">เลือกไฟล์ Excel / CSV <input type="file" id="impFile" accept=".xlsx,.xlsm,.csv,.tsv,.txt,.json"></label>
+    <label>หรือวางผลจาก deep dive / ตารางจาก Excel <textarea id="impText" rows="5"></textarea></label>
+    <button type="button" class="btn ghost" id="impRead">อ่านข้อความที่วาง</button>
+    <p id="impMsg" class="small muted" role="status"></p>
+    <div id="impList" class="imp"></div>
+    <button type="button" class="btn" id="impGo" hidden>บันทึกเข้ารายการ</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status"></div>
+<script src="secure.js"></script>
+<script src="import.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

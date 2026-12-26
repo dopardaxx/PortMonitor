@@ -1,0 +1,43 @@
+/* Price Watch additions on top of base.css (a copy of Port Monitor's styles) */
+:root { --buy: #006c10; --sell: #c62828; --observe: #8a5a00; }
+@media (prefers-color-scheme: dark) { :root { --buy: #53c556; --sell: #ff6b6b; --observe: #f0b429; } }
+textarea { font: inherit; color: inherit; }
+.form textarea { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; font-size: 16px; line-height: 1.45; border: 1px solid var(--line); background: var(--surface-2); border-radius: 10px; color: var(--ink); resize: vertical; min-height: 64px; }
+.form textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.act { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.act.buy { color: var(--buy); background: color-mix(in srgb, var(--buy) 14%, transparent); }
+.act.sell { color: var(--sell); background: color-mix(in srgb, var(--sell) 14%, transparent); }
+.act.observe { color: var(--observe); background: color-mix(in srgb, var(--observe) 16%, transparent); }
+.item .trg { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.item .look { grid-column: 1 / -1; font-size: 12px; color: var(--ink-2); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.group-head { margin-top: 14px; }
+.remind { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.remind p { margin: 4px 0 10px; color: var(--ink-2); font-size: 13px; }
+.remind .btn + .btn { margin-top: 0; }
+.pad { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+.pad .big { font-size: 28px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.pad section { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.pad section h2 { margin-bottom: 8px; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin: 0; }
+.vals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; font-variant-numeric: tabular-nums; }
+.vals b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+.trow { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.trow:first-of-type { border-top: 0; padding-top: 0; }
+.trow .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.trow .pre { margin-top: 6px; }
+.trow .pre span { color: var(--ink-2); font-size: 12px; display: block; }
+.tform { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+.tform .seg { display: flex; margin-bottom: 10px; }
+.tform .seg button { flex: 1; padding: 8px 4px; }
+.tform .seg button.on[data-a=buy] { color: var(--buy); } .tform .seg button.on[data-a=sell] { color: var(--sell); } .tform .seg button.on[data-a=observe] { color: var(--observe); }
+.tform .link { margin-top: 0; }
+.keybox { font: 12px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--surface-2); padding: 8px 10px; border-radius: 8px; }
+.steps code { background: var(--surface-2); padding: 1px 5px; border-radius: 5px; color: var(--ink); }
+.imp { max-height: 40vh; overflow: auto; margin-bottom: 8px; }
+.stale { color: var(--observe); }
+.tabbar button { min-height: 52px; }
+.list .item { min-width: 0; }
+@media (min-width: 900px) { #view-settings.active { align-items: start; } .list .item:nth-child(2) { border-top: 0; } }
+a.btn { text-decoration: none; }
+.remind .btn { font-size: 14px; padding: 11px 10px; }
+#pkBtn { margin-bottom: 14px; }
