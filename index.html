@@ -137,6 +137,26 @@
   </section>
 
   <!-- Settings -->
+  <section id="view-perf" class="view" aria-label="ผลงาน">
+    <div class="card">
+      <div class="card-head">
+        <h2>ผลตอบแทนเทียบดัชนี</h2>
+        <div class="seg" id="perfRange">
+          <button type="button" data-r="3M">3M</button><button type="button" data-r="6M">6M</button><button type="button" data-r="YTD">YTD</button>
+          <button type="button" data-r="1Y" class="on">1Y</button><button type="button" data-r="2Y">2Y</button><button type="button" data-r="5Y">5Y</button>
+        </div>
+      </div>
+      <div id="perfLegend" class="legend"></div>
+      <div id="perfChart" class="chart"></div>
+      <p class="muted small perf-note" id="perfNote"></p>
+    </div>
+    <div class="card" id="snapCard">
+      <div class="card-head"><h2>Snapshot รายสัปดาห์</h2></div>
+      <div id="snapChart" class="chart"></div>
+      <div id="snapTable"></div>
+    </div>
+  </section>
+
   <section id="view-settings" class="view" aria-label="ตั้งค่า">
     <div class="card form">
       <h2>ตั้งค่า</h2>
@@ -253,6 +273,7 @@
 <nav class="tabbar" aria-label="เมนู">
   <button type="button" data-view="overview" class="on"><span class="ti">◐</span>ภาพรวม</button>
   <button type="button" data-view="holdings"><span class="ti">≡</span>รายการ</button>
+  <button type="button" data-view="perf"><span class="ti">↗</span>ผลงาน</button>
   <button type="button" data-view="settings"><span class="ti">⚙</span>ตั้งค่า</button>
 </nav>
 

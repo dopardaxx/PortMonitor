@@ -254,7 +254,7 @@ body:not(.unlocked) main, body:not(.unlocked) .tabbar, body:not(.unlocked) .fab,
   .list { display: grid; grid-template-columns: 1fr 1fr; }
   .list .item:nth-child(2) { border-top: 0; }
   .list .item:nth-child(odd) { border-right: 1px solid var(--line); }
-  .tabbar { left: 50%; right: auto; bottom: 16px; transform: translateX(-50%); width: 380px; border: 1px solid var(--line); border-radius: 18px; padding-bottom: 0; box-shadow: 0 8px 30px rgba(0,0,0,.18); }
+  .tabbar { left: 50%; right: auto; bottom: 16px; transform: translateX(-50%); width: 460px; border: 1px solid var(--line); border-radius: 18px; padding-bottom: 0; box-shadow: 0 8px 30px rgba(0,0,0,.18); }
   .fab { bottom: 24px; right: max(24px, calc((100vw - 1120px) / 2)); }
   .item:hover { background: var(--surface-2); }
 }
@@ -325,3 +325,26 @@ body.hide-amt .hero-value { font-size: 22px; color: var(--ink-2); }
 .group-head.pos b { font-size: 15px; }
 .pos-line { flex-basis: 100%; font-size: 12px; color: var(--ink-2); margin-top: 3px; font-variant-numeric: tabular-nums; }
 .group-head.pos .pos-line b { color: var(--ink); font-weight: 600; font-size: inherit; }
+
+/* performance */
+.legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.lg { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.lg.off { opacity: .45; }
+.lg.off .lg-sw { background: var(--other) !important; }
+.lg-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; margin-right: 2px; }
+.lg-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart { position: relative; min-height: 120px; }
+.chart svg { display: block; touch-action: pan-y; }
+.chart-msg { padding: 30px 8px; text-align: center; }
+.ch-grid { stroke: var(--line); stroke-width: 1; }
+.ch-zero { stroke: var(--ink-2); stroke-width: 1; opacity: .6; }
+.ch-tick { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ch-cross { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 3 3; }
+.ch-dot { stroke: var(--surface); stroke-width: 2; }
+.ch-tip { position: absolute; z-index: 2; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.15); line-height: 1.6; white-space: nowrap; }
+.ch-tip-d { color: var(--ink-2); margin-bottom: 2px; }
+.ch-tip b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+.perf-note { line-height: 1.7; margin: 10px 0 0; }
+#perfRange button { padding: 5px 8px; }
+table.snap { margin-top: 12px; }
+body.viewing #snapCard { display: none !important; }

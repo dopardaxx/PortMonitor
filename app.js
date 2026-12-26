@@ -13,7 +13,7 @@ const DEFAULT_STATE = {
   colors: { assetClass: {}, bucket: {} },
   updated: 0,
 };
-const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value', port: 'all' };
+const DEFAULT_UI = { dim: 'assetClass', groupBy: 'none', sortBy: 'value', port: 'all', perfRange: '1Y', perfHide: [] };
 const DEFAULT_PORTS = [{ id: 'main', name: 'พอร์ตหลัก' }];
 // set when someone opens a shared link: read-only view, nothing is saved
 let viewer = null;
@@ -33,6 +33,7 @@ function adoptData(d) {
   d = d || {};
   state.holdings = Array.isArray(d.holdings) ? d.holdings : [];
   state.portfolios = Array.isArray(d.portfolios) && d.portfolios.length ? d.portfolios : structuredClone(DEFAULT_PORTS);
+  state.snaps = d.snaps && typeof d.snaps === 'object' ? d.snaps : {};
   fixPorts();
   const gh = { ...DEFAULT_STATE.settings.gh, ...((d.settings && d.settings.gh) || {}) };
   state.settings = { ...DEFAULT_STATE.settings, ...(d.settings || {}), gh };
@@ -44,10 +45,10 @@ function adoptData(d) {
   if (d.quotes && typeof d.quotes === 'object') Object.assign(quotes, d.quotes);
   lastRefresh = d.lastRefresh || 0;
 }
-const vaultData = () => ({ holdings: state.holdings, portfolios: state.portfolios, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
+const vaultData = () => ({ holdings: state.holdings, portfolios: state.portfolios, snaps: state.snaps, settings: state.settings, colors: state.colors, updated: state.updated, quotes, lastRefresh });
 // what goes to GitHub: never the token or repo settings
 const sharedData = () => ({
-  holdings: state.holdings, portfolios: state.portfolios, colors: state.colors, updated: state.updated,
+  holdings: state.holdings, portfolios: state.portfolios, snaps: state.snaps, colors: state.colors, updated: state.updated,
   settings: { base: state.settings.base, refreshSec: state.settings.refreshSec, proxy: state.settings.proxy },
 });
 
@@ -118,6 +119,7 @@ async function pullNow(manual) {
         await Secure.changePassphrase(other, vaultData());
       }
     }
+    if (mergeSnaps(data.snaps)) { saveLocal(); if ((data.updated || 0) >= state.updated) schedulePush(); }
     if ((data.updated || 0) > state.updated) {
       state.holdings = data.holdings || [];
       if (Array.isArray(data.portfolios) && data.portfolios.length) state.portfolios = data.portfolios;
@@ -356,6 +358,7 @@ async function refresh(manual) {
   lastError = allFailed ? 'ดึงราคาไม่ได้' : (failed.length ? `ดึงไม่ได้ ${failed.length} ตัว` : '');
   setStatus(allFailed ? 'err' : 'live');
   lastFailed = failed;
+  if (!allFailed) recordSnapshot();
   if (manual && failed.length) toast(allFailed ? 'ดึงราคาไม่ได้ ลองตั้ง Proxy ในหน้าตั้งค่า' : 'ดึงราคาไม่ได้: ' + failed.join(', '));
   render();
 }
@@ -494,6 +497,7 @@ const arrow = v => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');
 const DIM_LABEL = { assetClass: 'หมวด', type: 'ประเภท', bucket: 'Bucket', broker: 'โบรก', port: 'พอร์ต' };
 function render() {
   renderPortBar();
+  if ($('#view-perf').classList.contains('active')) renderPerf();
   const showPortDim = multiPort() && state.ui.port === 'all' && !viewer;
   document.querySelector('#breakdownSeg [data-dim=port]').hidden = !showPortDim;
   document.querySelector('#groupBy option[value=port]').hidden = !showPortDim;
@@ -1051,7 +1055,7 @@ $('#pkOff').onclick = () => { Passkey.disable(); fillPasskey(); toast('ปิด
 $('#saveLock').onclick = () => { state.settings.autoLockMin = Number($('#setLock').value); saveLocal(); toast('บันทึกแล้ว'); };
 $('#exportBtn').onclick = () => {
   if (!confirm('ไฟล์ Export จะไม่ได้เข้ารหัส (ไม่มี Token) เก็บไฟล์ไว้ในที่ปลอดภัยนะ ดำเนินการต่อ?')) return;
-  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), portfolios: state.portfolios, holdings: state.holdings, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'portmonitor', version: 1, exported: new Date().toISOString(), portfolios: state.portfolios, holdings: state.holdings, snaps: state.snaps, settings: { base: state.settings.base, refreshSec: state.settings.refreshSec } }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `portmonitor-${new Date().toISOString().slice(0, 10)}.json`;
@@ -1070,6 +1074,7 @@ $('#importFile').onchange = async e => {
       state.portfolios = data.portfolios.filter(p => p && p.id).map(p => ({ id: String(p.id).slice(0, 40), name: String(p.name || 'พอร์ต').slice(0, 40) }));
     }
     fixPorts();
+    if (data.snaps && typeof data.snaps === 'object') { state.snaps = {}; mergeSnaps(data.snaps); }
     if (data.settings) {
       if (data.settings.base) state.settings.base = String(data.settings.base);
       if (data.settings.refreshSec != null) state.settings.refreshSec = Number(data.settings.refreshSec) || 0;
@@ -1103,6 +1108,7 @@ function showView(name) {
   $('#fab').hidden = name === 'settings';
   $('#tip').hidden = true;
   if (name === 'holdings') render();
+  if (name === 'perf') renderPerf();
   scrollTo(0, 0);
 }
 document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => showView(b.dataset.view));
@@ -1158,6 +1164,248 @@ function toast(msg) {
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
+
+// ---------- performance: returns vs benchmarks + weekly snapshots ----------
+// SET has no history on Yahoo, so the SET50 ETF (TDEX) stands in for it.
+const BENCH = [
+  { id: 'port', name: 'พอร์ต', slot: 1 },
+  { id: 'ACWI', name: 'World (ACWI)', slot: 2 },
+  { id: 'TDEX.BK', name: 'SET50 (TDEX)', slot: 3 },
+  { id: '^IXIC', name: 'NASDAQ', slot: 4 },
+  { id: '^GSPC', name: 'S&P 500', slot: 5 },
+];
+const PERF_RANGES = { '3M': '3mo', '6M': '6mo', 'YTD': 'ytd', '1Y': '1y', '2Y': '2y', '5Y': '5y' };
+const histCache = {}; // yahoo range -> { symbol: Map(weekKey -> close) | null }
+
+function weekKey(tSec) {
+  const d = new Date((tSec + 43200) * 1000);          // +12h so Monday-midnight bars in any zone land on Monday
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+function toWeekMap(ts, closes) {
+  const m = new Map();
+  (ts || []).forEach((t, i) => { const c = closes && closes[i]; if (typeof c === 'number' && isFinite(c)) m.set(weekKey(t), c); });
+  return m;
+}
+async function loadHistory(range, syms) {
+  const cache = histCache[range] || (histCache[range] = {});
+  const need = syms.filter(s => !(s in cache));
+  for (let i = 0; i < need.length; i += 20) {
+    const chunk = need.slice(i, i + 20);
+    try {
+      const d = await yahooJSON(`${YH}/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=${range}&interval=1wk`);
+      ((d && d.spark && d.spark.result) || []).forEach(r => {
+        const x = r.response && r.response[0];
+        if (!x) return;
+        const m = toWeekMap(x.timestamp, x.indicators && x.indicators.quote && x.indicators.quote[0] && x.indicators.quote[0].close);
+        if (m.size > 1) cache[r.symbol] = m;
+      });
+    } catch { /* fall back per symbol */ }
+  }
+  const rest = need.filter(s => !(s in cache));
+  const res = await pool(rest, 2, async s => {
+    const d = await yahooJSON(`${YH}/v8/finance/chart/${encodeURIComponent(s)}?range=${range}&interval=1wk`);
+    const r = d.chart.result[0];
+    return toWeekMap(r.timestamp, r.indicators.quote[0].close);
+  });
+  res.forEach((r, i) => { cache[rest[i]] = r.ok && r.value.size > 1 ? r.value : null; });
+  return cache;
+}
+// forward-fill, then back-fill the start (an asset bought later still counts from day one at its first price)
+function fillSeries(weeks, map) {
+  if (!map) return null;
+  let last = null;
+  const out = weeks.map(w => { if (map.has(w)) last = map.get(w); return last; });
+  const first = out.find(v => v != null);
+  return first == null ? null : out.map(v => v ?? first);
+}
+
+let perfSeq = 0;
+async function renderPerf() {
+  const seq = ++perfSeq;
+  const rangeKey = PERF_RANGES[state.ui.perfRange] ? state.ui.perfRange : '1Y';
+  const range = PERF_RANGES[rangeKey];
+  document.querySelectorAll('#perfRange button').forEach(b => b.classList.toggle('on', b.dataset.r === rangeKey));
+  renderSnaps();
+  const hs = visibleHoldings();
+  const base = state.settings.base;
+  const syms = new Set(BENCH.slice(1).map(b => b.id));
+  hs.forEach(h => {
+    if (h.manualPrice != null) return;
+    if (isVirtual(h.symbol)) { syms.add('GC=F'); syms.add('USDTHB=X'); }
+    else if (h.symbol) syms.add(h.symbol);
+  });
+  hs.forEach(h => { const c = holdingCurrency(h).cur; if (c !== base) syms.add(fxSymbol(c, base)); });
+  if (!histCache[range] || [...syms].some(s => !(s in histCache[range]))) $('#perfChart').innerHTML = '<p class="muted small chart-msg">กำลังโหลดข้อมูลย้อนหลัง…</p>';
+  let H;
+  try { H = await loadHistory(range, [...syms]); }
+  catch { if (seq === perfSeq) $('#perfChart').innerHTML = '<p class="muted small chart-msg">โหลดข้อมูลย้อนหลังไม่ได้ ลองใหม่อีกครั้ง</p>'; return; }
+  if (seq !== perfSeq) return;
+
+  const keys = new Set();
+  BENCH.slice(1).forEach(b => H[b.id] && H[b.id].forEach((_, k) => keys.add(k)));
+  hs.forEach(h => h.symbol && H[h.symbol] && H[h.symbol].forEach((_, k) => keys.add(k)));
+  const weeks = [...keys].sort();
+  if (weeks.length < 2) { $('#perfChart').innerHTML = '<p class="muted small chart-msg">ยังไม่มีข้อมูลย้อนหลังพอ</p>'; $('#perfLegend').innerHTML = ''; return; }
+
+  const fxSeries = cur => cur === base ? weeks.map(() => 1)
+    : fillSeries(weeks, H[fxSymbol(cur, base)]) || weeks.map(() => fxRate(cur));
+  const gold = fillSeries(weeks, H['GC=F']), usd = fillSeries(weeks, H['USDTHB=X']);
+  const port = weeks.map(() => 0);
+  let noHist = 0;
+  hs.forEach(h => {
+    const { cur, factor } = holdingCurrency(h);
+    const fx = fxSeries(cur);
+    let px;
+    if (h.manualPrice != null) px = weeks.map(() => h.manualPrice);
+    else if (isVirtual(h.symbol)) px = gold && usd ? weeks.map((_, i) => gold[i] * usd[i] / OZ * 15.244 * 0.965 * (h.symbol === 'THGOLD-JEWEL' ? 0.98 : 1)) : null;
+    else px = fillSeries(weeks, H[h.symbol]);
+    if (!px) { noHist++; const q = quotes[h.symbol]; px = weeks.map(() => (q ? q.price : 0)); }
+    weeks.forEach((_, i) => { port[i] += h.qty * (px[i] || 0) * factor * (fx[i] || 0); });
+  });
+  const toPct = vals => { const v0 = vals && vals.find(v => v); return v0 ? vals.map(v => (v == null ? null : v / v0 - 1)) : null; };
+  const hidden = new Set(state.ui.perfHide || []);
+  const series = BENCH.map(b => ({
+    id: b.id, name: b.id === 'port' ? (state.ui.port === 'all' ? 'พอร์ต' : portName(state.ui.port)) : b.name,
+    color: `var(--s${b.slot})`, width: b.id === 'port' ? 3 : 2,
+    values: b.id === 'port' ? (hs.length ? toPct(port) : null) : toPct(fillSeries(weeks, H[b.id])),
+  })).filter(s => s.values);
+  series.forEach(s => { s.hidden = hidden.has(s.id); s.ret = s.values[s.values.length - 1]; });
+
+  $('#perfLegend').innerHTML = series.map(s => `
+    <button type="button" class="lg${s.hidden ? ' off' : ''}" data-id="${esc(s.id)}" aria-pressed="${!s.hidden}">
+      <span class="lg-sw" style="background:${s.color}"></span><span class="lg-name">${esc(s.name)}</span>
+      <span class="lg-val ${cls(s.ret)}">${pct(s.ret)}</span></button>`).join('');
+  $('#perfLegend').querySelectorAll('.lg').forEach(b => b.onclick = () => {
+    const set = new Set(state.ui.perfHide || []);
+    set.has(b.dataset.id) ? set.delete(b.dataset.id) : set.add(b.dataset.id);
+    state.ui.perfHide = [...set]; persistUI(); renderPerf();
+  });
+  lineChart($('#perfChart'), { x: weeks, series, zero: true, fmt: v => pct(v), axis: v => (v * 100).toFixed(0) + '%' });
+  const notes = ['เส้นพอร์ต = รายการที่ถืออยู่ตอนนี้ ย้อนดูว่าถ้าถือแบบนี้ตลอดช่วงจะเป็นยังไง (ไม่รวมการซื้อขายระหว่างทางและปันผล)',
+    'ดัชนีคิดในสกุลเงินของตัวเอง ส่วนพอร์ตคิดเป็น ' + base + ' (รวมผลของค่าเงินแล้ว)', 'SET ใช้ TDEX (SET50 ETF) แทน เพราะ Yahoo ไม่มีข้อมูลย้อนหลังของ SET'];
+  if (noHist) notes.push(`${noHist} รายการไม่มีข้อมูลย้อนหลัง จึงคิดเป็นราคาคงที่`);
+  $('#perfNote').innerHTML = notes.map(n => `• ${esc(n)}`).join('<br>');
+}
+
+// one snapshot per portfolio per week (the latest refresh of that week wins), kept encrypted and synced
+function recordSnapshot() {
+  if (viewer || !state.holdings.length) return;
+  const wk = weekKey(Date.now() / 1000), prev = state.ui.port;
+  state.snaps = state.snaps || {};
+  ['all', ...state.portfolios.map(p => p.id)].forEach(id => {
+    state.ui.port = id;
+    const rows = computeRows();
+    const t = totals(rows);
+    if (!rows.length || !t.value) return;
+    (state.snaps[id] = state.snaps[id] || {})[wk] = { v: Math.round(t.value * 100) / 100, c: Math.round(t.cost * 100) / 100, d: Date.now(), m: t.missing };
+  });
+  state.ui.port = prev;
+  saveLocal(); schedulePush();
+}
+function mergeSnaps(remote) {
+  if (!remote || typeof remote !== 'object') return false;
+  let changed = false;
+  state.snaps = state.snaps || {};
+  Object.entries(remote).forEach(([id, weeks]) => {
+    if (!weeks || typeof weeks !== 'object') return;
+    const mine = state.snaps[id] = state.snaps[id] || {};
+    Object.entries(weeks).forEach(([wk, s]) => {
+      if (!s || typeof s.v !== 'number') return;
+      if (!mine[wk] || (s.d || 0) > (mine[wk].d || 0)) { mine[wk] = s; changed = true; }
+    });
+  });
+  return changed;
+}
+function renderSnaps() {
+  const card = $('#snapCard');
+  if (viewer) { card.hidden = true; return; }
+  card.hidden = false;
+  const data = (state.snaps || {})[state.ui.port] || {};
+  const weeks = Object.keys(data).sort();
+  if (weeks.length < 2) {
+    $('#snapChart').innerHTML = `<p class="muted small chart-msg">เริ่มบันทึกแล้ว${weeks.length ? ' (สัปดาห์นี้)' : ''} · แอปจะบันทึกมูลค่าพอร์ตสัปดาห์ละ 1 ครั้งเองตอนดึงราคา กราฟจะขึ้นเมื่อมีครบ 2 สัปดาห์</p>`;
+  } else {
+    lineChart($('#snapChart'), {
+      x: weeks, fmt: v => money(v), axis: v => compactMoney(v),
+      series: [
+        { id: 'v', name: 'มูลค่า (NAV)', color: 'var(--s1)', width: 3, values: weeks.map(w => data[w].v) },
+        { id: 'c', name: 'ต้นทุน', color: 'var(--s2)', width: 2, values: weeks.map(w => data[w].c) },
+      ],
+    });
+  }
+  $('#snapTable').innerHTML = weeks.length ? `<table class="bd snap"><thead><tr><th>สัปดาห์</th><th>มูลค่า</th><th>P&amp;L</th><th>เทียบสัปดาห์ก่อน</th></tr></thead><tbody>${
+    weeks.slice().reverse().map((w, i, arr) => {
+      const s = data[w], p = data[arr[i + 1]], pnl = s.v - s.c;
+      const wow = p ? (s.v - p.v) / p.v : null;
+      return `<tr><td>${new Date(w + 'T00:00:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })}</td><td>${money(s.v)}</td>
+        <td class="${cls(pnl)}">${money(pnl, undefined, { signed: true })}<span class="sub ${cls(pnl)}">${pct(s.c ? pnl / Math.abs(s.c) : null)}</span></td>
+        <td class="${cls(wow)}">${wow == null ? '—' : pct(wow)}</td></tr>`;
+    }).join('')}</tbody></table>` : '';
+}
+function compactMoney(v) {
+  const a = Math.abs(v), sym = SYM[state.settings.base] || '';
+  const f = a >= 1e6 ? (v / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(0) + 'K' : v.toFixed(0);
+  return sym + f;
+}
+
+// minimal responsive SVG line chart with a crosshair tooltip
+function lineChart(el, { x, series, fmt, axis, zero }) {
+  const vis = series.filter(s => !s.hidden);
+  const W = Math.max(280, el.clientWidth || 320), H = 230, m = { l: 52, r: 10, t: 10, b: 24 };
+  const vals = vis.flatMap(s => s.values.filter(v => v != null));
+  if (zero) vals.push(0);
+  if (!vals.length) { el.innerHTML = '<p class="muted small chart-msg">เลือกอย่างน้อย 1 เส้น</p>'; return; }
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) { lo -= Math.abs(lo) * 0.05 || 1; hi += Math.abs(hi) * 0.05 || 1; }
+  const step = niceStep((hi - lo) / 4), y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  const X = i => m.l + (i * (W - m.l - m.r)) / (x.length - 1);
+  const Y = v => m.t + ((y1 - v) * (H - m.t - m.b)) / (y1 - y0);
+  const grid = [];
+  for (let v = y0; v <= y1 + step / 2; v += step) {
+    grid.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" class="${zero && Math.abs(v) < step / 1e3 ? 'ch-zero' : 'ch-grid'}"/>
+      <text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end" class="ch-tick">${esc(axis(v))}</text>`);
+  }
+  const nLab = Math.min(5, x.length), labs = [];
+  for (let k = 0; k < nLab; k++) {
+    const i = Math.round((k * (x.length - 1)) / Math.max(1, nLab - 1));
+    const d = new Date(x[i] + 'T00:00:00');
+    labs.push(`<text x="${X(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === nLab - 1 ? 'end' : 'middle'}" class="ch-tick">${esc(d.toLocaleDateString('th-TH', { month: 'short', year: '2-digit' }))}</text>`);
+  }
+  const paths = vis.slice().reverse().map(s => {
+    let d = '', pen = false;
+    s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; });
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join('');
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟ">${grid.join('')}${labs.join('')}${paths}
+    <g class="ch-hover" style="display:none"><line class="ch-cross" y1="${m.t}" y2="${H - m.b}"/>${vis.map(s => `<circle r="4" fill="${s.color}" class="ch-dot"/>`).join('')}</g>
+    <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" class="ch-hit"/></svg><div class="ch-tip" hidden></div>`;
+  const svg = el.querySelector('svg'), g = svg.querySelector('.ch-hover'), tip = el.querySelector('.ch-tip'), dots = g.querySelectorAll('circle');
+  const show = e => {
+    const r = svg.getBoundingClientRect();
+    const i = Math.max(0, Math.min(x.length - 1, Math.round(((e.clientX - r.left - m.l) / (W - m.l - m.r)) * (x.length - 1))));
+    g.style.display = '';
+    g.querySelector('line').setAttribute('x1', X(i)); g.querySelector('line').setAttribute('x2', X(i));
+    vis.forEach((s, k) => { const v = s.values[i]; dots[k].style.display = v == null ? 'none' : ''; if (v != null) { dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(v)); } });
+    const rowsH = vis.map(s => ({ s, v: s.values[i] })).filter(o => o.v != null).sort((a, b) => b.v - a.v)
+      .map(o => `<div><span class="lg-sw" style="background:${o.s.color}"></span>${esc(o.s.name)} <b>${esc(fmt(o.v))}</b></div>`).join('');
+    tip.innerHTML = `<div class="ch-tip-d">สัปดาห์ ${esc(new Date(x[i] + 'T00:00:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }))}</div>${rowsH}`;
+    tip.hidden = false;
+    const left = X(i) > W / 2 ? X(i) - tip.offsetWidth - 10 : X(i) + 10;
+    tip.style.left = Math.max(0, left) + 'px'; tip.style.top = m.t + 'px';
+  };
+  const hit = svg.querySelector('.ch-hit');
+  hit.addEventListener('pointermove', show);
+  hit.addEventListener('pointerdown', show);
+  hit.addEventListener('pointerleave', () => { g.style.display = 'none'; tip.hidden = true; });
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1))), f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+document.querySelectorAll('#perfRange button').forEach(b => b.onclick = () => { state.ui.perfRange = b.dataset.r; persistUI(); renderPerf(); });
+let resizeT;
+addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if ($('#view-perf').classList.contains('active')) renderPerf(); }, 250); });
 
 // ---------- portfolios ----------
 function renderPortBar() {
