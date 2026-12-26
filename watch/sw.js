@@ -1,5 +1,5 @@
 // App shell cache + push notifications for Price Watch. Prices are never cached.
-const PREFIX = 'pricewatch-', CACHE = PREFIX + 'v1';
+const PREFIX = 'pricewatch-', CACHE = PREFIX + 'v2';
 const SHELL = ['./', 'index.html', 'base.css', 'watch.css', 'secure.js', 'import.js', 'app.js', 'worker/watch-worker.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {

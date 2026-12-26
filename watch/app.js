@@ -459,25 +459,43 @@ $('#saveUrl').onclick = async () => {
 };
 $('#copyWorker').onclick = async () => { try { const r = await fetch('worker/watch-worker.js'); if (!r.ok) throw 0; copy(await r.text(), 'คัดลอกโค้ดแล้ว'); } catch { toast('โหลดโค้ดไม่ได้'); } };
 $('#copyKey').onclick = () => copy(state.settings.key, 'คัดลอกกุญแจแล้ว');
+// Port Monitor's service worker covers this folder too, so serviceWorker.ready can return the wrong one
+let swReg = null;
+async function ourWorker() {
+  const reg = await swReg;
+  if (!reg) throw new Error('ติดตั้งตัวรับแจ้งเตือนไม่ได้ ปิดแล้วเปิดแอปใหม่');
+  const w = reg.active || reg.waiting || reg.installing;
+  if (w && w.state !== 'activated') await new Promise(done => { w.addEventListener('statechange', () => { if (w.state === 'activated') done(); }); });
+  return reg;
+}
+const within = (job, ms, msg) => Promise.race([job, new Promise((_, no) => setTimeout(() => no(new Error(msg)), ms))]);
+var PERMISSION_WAIT = 30000;
 $('#pushOn').onclick = async () => {
   const msg = t => { $('#pushMsg').textContent = t; }, s = state.settings;
   $('#pushOn').disabled = true;
   try {
     if (!('serviceWorker' in navigator) || !window.PushManager || !window.Notification) throw new Error('เบราว์เซอร์นี้ยังรับแจ้งเตือนไม่ได้ ถ้าเป็น iPhone ให้เพิ่มไปยังหน้าจอโฮมแล้วเปิดจากไอคอน');
-    const reg = await navigator.serviceWorker.ready;
     if (s.push) {
+      const reg = await within(ourWorker(), 15000, 'ตัวรับแจ้งเตือนไม่ตอบ ปิดแล้วเปิดแอปใหม่');
       const sub = await reg.pushManager.getSubscription();
       if (sub) { await api('unsubscribe', { sub: sub.toJSON() }); await sub.unsubscribe(); }
       s.push = false; saveLocal();
     } else {
       // ask first: iPhone allows the question only right after a tap
-      if (await Notification.requestPermission() !== 'granted') throw new Error('ยังไม่ได้อนุญาตแจ้งเตือน เปิดได้ในตั้งค่าของเครื่อง');
+      const blocked = 'มือถือบล็อกแจ้งเตือนของเว็บนี้อยู่ เปิดได้ที่ ตั้งค่ามือถือ → แอป → เบราว์เซอร์นี้ (หรือ PriceWatch) → การแจ้งเตือน';
+      if (Notification.permission === 'denied') throw new Error(blocked);
+      msg('ขั้น 1/3 รอคุณกด "อนุญาต"…');
+      if (await within(Notification.requestPermission(), PERMISSION_WAIT, 'ไม่มีหน้าต่างให้กดอนุญาต · ' + blocked) !== 'granted') throw new Error(blocked);
       if (!s.url) throw new Error('ใส่ URL ของ worker ก่อน');
-      msg('กำลังเชื่อมต่อ…');
+      msg('ขั้น 2/3 เชื่อมกับ worker…');
+      const reg = await within(ourWorker(), 15000, 'ตัวรับแจ้งเตือนไม่ตอบ ปิดแล้วเปิดแอปใหม่');
       const { key } = await api('key').catch(e => { throw new Error(/ตอบกลับ|ติดต่อ/.test(e.message) ? 'URL นี้ดึงราคาได้อย่างเดียว ต้องสร้าง worker ตัวใหม่ตามขั้นตอนด้านบน' : e.message); });
-      const old = await reg.pushManager.getSubscription();
-      if (old) await old.unsubscribe(); // may belong to an earlier worker's key
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Secure.fromB64(key.replace(/-/g, '+').replace(/_/g, '/')) });
+      for (const g of await navigator.serviceWorker.getRegistrations()) { // earlier key, or made on Port Monitor's worker by mistake
+        const old = await g.pushManager.getSubscription();
+        if (old) { await api('unsubscribe', { sub: old.toJSON() }); await old.unsubscribe(); }
+      }
+      msg('ขั้น 3/3 ลงทะเบียนเครื่องนี้…');
+      const sub = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Secure.fromB64(key.replace(/-/g, '+').replace(/_/g, '/')) }), 30000, 'ลงทะเบียนกับบริการแจ้งเตือนของเบราว์เซอร์ไม่ได้ ลองใหม่');
       await api('subscribe', { sub: sub.toJSON() });
       s.push = true; saveLocal();
       await sendWatch();
@@ -486,7 +504,14 @@ $('#pushOn').onclick = async () => {
   } catch (e) { msg('⚠ ' + e.message); }
   $('#pushOn').disabled = false;
 };
-$('#pushTest').onclick = async () => { try { const r = await api('test', {}); toast(r.ok ? 'ส่งแล้ว รอแจ้งเตือนสักครู่' : 'ส่งไม่สำเร็จ ' + (r.error || 'ปิดแล้วเปิดแจ้งเตือนใหม่')); } catch (e) { toast(e.message); } };
+$('#pushTest').onclick = async () => {
+  const msg = t => { $('#pushMsg').textContent = t; };
+  msg('กำลังส่ง…');
+  try {
+    const r = await api('test', {});
+    msg(r.ok ? 'worker ส่งออกแล้ว ถ้าไม่เด้งใน 1 นาที ให้เช็กการแจ้งเตือนของเบราว์เซอร์/PriceWatch และโหมดห้ามรบกวนในตั้งค่ามือถือ' : r.devices ? '⚠ ส่งไม่สำเร็จ: ' + (r.error || 'ไม่ทราบสาเหตุ') : '⚠ worker ยังไม่รู้จักเครื่องนี้ ปิดแล้วเปิดแจ้งเตือนใหม่');
+  } catch (e) { msg('⚠ ' + e.message); }
+};
 $('#setNotes').onchange = e => { state.settings.notes = e.target.checked; persist(); };
 $('#saveDive').onclick = () => {
   const u = $('#setDive').value.trim(), n = Number($('#setDays').value);
@@ -543,7 +568,7 @@ let wanted = '';
 function openSymbol(s) { const i = s && state.items.find(x => x.symbol === s); if (i) { $$('dialog[open]').forEach(d => d.close()); show('list'); openDetail(i.id); } }
 if (location.hash.startsWith('#t=')) { try { wanted = decodeURIComponent(location.hash.slice(3)); } catch { /* bad link */ } history.replaceState(null, '', location.pathname); }
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  swReg = navigator.serviceWorker.register('sw.js').catch(() => null);
   navigator.serviceWorker.addEventListener('message', e => {
     if (!e.data || !e.data.open || $('#edit').open) return; // never throw away a half-typed form
     if (Secure.isUnlocked()) openSymbol(e.data.open); else wanted = e.data.open;
