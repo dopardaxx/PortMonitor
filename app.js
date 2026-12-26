@@ -1105,7 +1105,7 @@ $('#clearBtn').onclick = () => {
 function showView(name) {
   document.querySelectorAll('.tabbar button').forEach(x => x.classList.toggle('on', x.dataset.view === name));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
-  $('#fab').hidden = name === 'settings';
+  $('#fab').hidden = name === 'settings' || name === 'perf';
   $('#tip').hidden = true;
   if (name === 'holdings') render();
   if (name === 'perf') renderPerf();
@@ -1324,8 +1324,10 @@ function renderSnaps() {
   const data = (state.snaps || {})[state.ui.port] || {};
   const weeks = Object.keys(data).sort();
   if (weeks.length < 2) {
+    $('#snapLegend').innerHTML = '';
     $('#snapChart').innerHTML = `<p class="muted small chart-msg">เริ่มบันทึกแล้ว${weeks.length ? ' (สัปดาห์นี้)' : ''} · แอปจะบันทึกมูลค่าพอร์ตสัปดาห์ละ 1 ครั้งเองตอนดึงราคา กราฟจะขึ้นเมื่อมีครบ 2 สัปดาห์</p>`;
   } else {
+    $('#snapLegend').innerHTML = '<span class="lg static"><span class="lg-sw" style="background:var(--s1)"></span>มูลค่า (NAV)</span><span class="lg static"><span class="lg-sw" style="background:var(--s2)"></span>ต้นทุน</span>';
     lineChart($('#snapChart'), {
       x: weeks, fmt: v => money(v), axis: v => compactMoney(v),
       series: [
@@ -1370,7 +1372,8 @@ function lineChart(el, { x, series, fmt, axis, zero }) {
   for (let k = 0; k < nLab; k++) {
     const i = Math.round((k * (x.length - 1)) / Math.max(1, nLab - 1));
     const d = new Date(x[i] + 'T00:00:00');
-    labs.push(`<text x="${X(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === nLab - 1 ? 'end' : 'middle'}" class="ch-tick">${esc(d.toLocaleDateString('th-TH', { month: 'short', year: '2-digit' }))}</text>`);
+    const short = (new Date(x[x.length - 1]) - new Date(x[0])) < 100 * 86400e3; // under ~3 months: show day too
+    labs.push(`<text x="${X(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === nLab - 1 ? 'end' : 'middle'}" class="ch-tick">${esc(d.toLocaleDateString('th-TH', short ? { day: 'numeric', month: 'short' } : { month: 'short', year: '2-digit' }))}</text>`);
   }
   const paths = vis.slice().reverse().map(s => {
     let d = '', pen = false;

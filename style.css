@@ -348,3 +348,4 @@ body.hide-amt .hero-value { font-size: 22px; color: var(--ink-2); }
 #perfRange button { padding: 5px 8px; }
 table.snap { margin-top: 12px; }
 body.viewing #snapCard { display: none !important; }
+.lg.static { cursor: default; }
