@@ -586,6 +586,23 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { if (!document.hidden && Secure.isUnlocked() && isStale()) refresh(); }, 60000);
 
+// ---------- install as an app ----------
+let installEvt = null;
+const IKEY = 'pricewatch.installDismissed';
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function showInstall() {
+  let off = false; try { off = !!localStorage.getItem(IKEY); } catch { /* private mode */ }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  $('#installCard').hidden = standalone() || off;
+  $('#installBtn').hidden = !installEvt; $('#installHow').hidden = !!installEvt;
+  $('#installHow').textContent = ios ? 'กดปุ่มแชร์ของ Safari → เพิ่มไปยังหน้าจอโฮม' : 'เปิดเมนูของเบราว์เซอร์ → เพิ่มลงในหน้าจอหลัก / ติดตั้งแอป';
+}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; showInstall(); });
+window.addEventListener('appinstalled', () => { installEvt = null; $('#installCard').hidden = true; });
+$('#installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; showInstall(); };
+$('#installClose').onclick = () => { try { localStorage.setItem(IKEY, '1'); } catch { /* private mode */ } $('#installCard').hidden = true; };
+showInstall();
+
 function showLock() {
   const setup = !Secure.hasVault(), pk = !setup && Passkey.isSet();
   $('#lock').hidden = false;

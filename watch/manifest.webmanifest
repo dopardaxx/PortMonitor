@@ -1,5 +1,4 @@
 {
-  "id": "/PortMonitor/watch/",
   "name": "Price Watch",
   "short_name": "PriceWatch",
   "description": "ติดตามราคาหุ้นที่สนใจ และแจ้งเตือนเมื่อถึงเป้า",

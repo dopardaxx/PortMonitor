@@ -46,6 +46,13 @@
 
 <main>
   <section id="view-list" class="view active" aria-label="รายการติดตาม">
+    <div id="installCard" class="card install" hidden>
+      <button type="button" class="icon-btn install-x" id="installClose" aria-label="ปิด">✕</button>
+      <b>ติดตั้งเป็นแอปบนหน้าจอ</b>
+      <p class="small">เปิดจากไอคอนได้เลย และรับแจ้งเตือนได้ในชื่อ PriceWatch</p>
+      <button type="button" class="btn" id="installBtn" hidden>ติดตั้งแอป</button>
+      <p class="small" id="installHow" hidden></p>
+    </div>
     <div id="setupCard" class="card banner" hidden>
       <b>ยังไม่ได้ตั้งตัวดึงราคา</b>
       <p class="small">ใส่ URL ตัวดึงราคา (.workers.dev) เดิมของ Port Monitor ได้เลย ดูราคาได้ทันที ส่วนแจ้งเตือนตอนปิดแอปต้องตั้งเพิ่มอีกครั้งเดียว</p>
